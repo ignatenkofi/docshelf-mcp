@@ -14,7 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surya-ocr) are accepted in `.github/pip-audit-ignore.txt` with a review-by
   date of 2026-12-31; core and the other extras are clean. The gate fails on
   a new advisory, on a stale ignore (the marker-pdf 2.x port clears the
-  transformers ids) and once the review-by date passes.
+  transformers ids) and once the review-by date passes. The 36 pillow 10.4.0
+  advisories published since, all fixed only in 13.0.0, are accepted on the
+  same terms; a port to marker-pdf 2.2.1 or later (surya-ocr 0.24,
+  `pillow<14`) clears the pillow ids too.
 - **Python 3.14 is tested and declared** (#121): a `3.14` row in the
   `ci.yml` matrix and the `Programming Language :: Python :: 3.14`
   classifier. On 3.14 `Path.is_dir` answers a permission error with `False`
