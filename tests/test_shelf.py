@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from docshelf_mcp.core.indexer import IndexHints
+from docshelf_mcp.core.indexer import DEFAULT_PREAMBLE, IndexHints
 from docshelf_mcp.core.shelf import (
     SHELF_MANIFEST_FILENAME,
     SHELF_METADATA_FILENAME,
@@ -45,6 +45,57 @@ def test_init_is_idempotent(tmp_path: Path):
     # Both categories present, no duplicates.
     assert cfg["category_order"].count("a") == 1
     assert "b" in cfg["category_order"]
+
+
+def _categories(shelf: Shelf) -> list[str]:
+    index = (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+    return [line for line in index.splitlines() if line.startswith("## ")]
+
+
+def test_init_default_categories_are_the_slugs_add_document_writes_to(tmp_path: Path):
+    # #126: init made docs/Zeta Docs/ and recorded "Zeta Docs", add_document
+    # wrote to docs/zeta-docs/ — an empty twin directory, two doctor findings
+    # per category, and a category_order the index never matched.
+    shelf = Shelf(tmp_path / "s").init(
+        remote="o/r", default_categories=["Zeta Docs", "Vendor 4.6.0"]
+    )
+    for name, category in (("a", "Alpha"), ("z", "Zeta Docs"), ("v", "Vendor 4.6.0")):
+        src = tmp_path / f"{name}.md"
+        src.write_text(f"# {name}\n\nText.\n", encoding="utf-8")
+        shelf.add_document(src, category=category, title=name.upper(), split=False)
+
+    assert sorted(p.name for p in (shelf.root / "docs").iterdir()) == [
+        "alpha",
+        "vendor-460",
+        "zeta-docs",
+    ]
+    cfg = json.loads((shelf.root / SHELF_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert cfg["category_order"] == ["zeta-docs", "vendor-460"]
+    assert _categories(shelf) == ["## Zeta Docs", "## Vendor 460", "## Alpha"]
+    assert shelf.doctor() == []
+
+    # Re-running init with the same names adds nothing.
+    shelf.init(default_categories=["Zeta Docs", "zeta-docs"])
+    cfg = json.loads((shelf.root / SHELF_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert cfg["category_order"] == ["zeta-docs", "vendor-460"]
+
+
+def test_category_order_written_with_given_names_still_orders_the_index(tmp_path: Path):
+    # A .docshelf.json written before #126 holds the names as given to init;
+    # the index matches them to the directories by slug.
+    shelf = Shelf(tmp_path / "s").init(remote="o/r")
+    for name, category in (("a", "Alpha"), ("z", "Zeta Docs"), ("v", "Vendor 4.6.0")):
+        src = tmp_path / f"{name}.md"
+        src.write_text(f"# {name}\n\nText.\n", encoding="utf-8")
+        shelf.add_document(src, category=category, title=name.upper(), split=False)
+    meta_path = shelf.root / SHELF_METADATA_FILENAME
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    cfg["category_order"] = ["Zeta Docs", "Vendor 4.6.0"]
+    meta_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    reloaded = Shelf(shelf.root)
+    reloaded.rebuild_index()
+    assert _categories(reloaded) == ["## Zeta Docs", "## Vendor 460", "## Alpha"]
 
 
 def test_add_markdown_document(tmp_path: Path):
@@ -1162,6 +1213,91 @@ def test_none_provider_offline_shelf_has_relative_links(tmp_path: Path):
     assert "raw.githubusercontent.com" not in text
 
 
+def _preamble(shelf: Shelf) -> str:
+    # INDEX.md opens "# <name>", "", ["Repo: <…>", "",] then the preamble.
+    lines = (shelf.root / "INDEX.md").read_text(encoding="utf-8").splitlines()
+    return lines[4] if lines[2].startswith("Repo: ") else lines[2]
+
+
+def test_none_provider_preamble_promises_relative_paths(tmp_path: Path):
+    # #127: the default intro sent a model reading the shelf from disk to
+    # look for raw GitHub URLs that a provider "none" shelf does not have.
+    shelf = Shelf(tmp_path / "s").init(provider="none")
+    shelf.add_document(FIXTURE, category="guides", title="Guide", split=False)
+
+    preamble = _preamble(shelf)
+    assert "GitHub" not in preamble and "raw URL" not in preamble
+    assert "relative to this index" in preamble
+    cfg = json.loads((shelf.root / SHELF_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert cfg["preamble"] == preamble
+    assert shelf.doctor() == []
+
+
+@pytest.mark.parametrize(
+    "provider, own_host",
+    [("github", "GitHub"), ("gitlab", None), ("gitea", None), ("custom", None)],
+)
+def test_remote_provider_preamble_says_raw_url_and_names_no_other_host(
+    tmp_path: Path, provider: str, own_host: str | None
+):
+    shelf = Shelf(tmp_path / "s").init(
+        remote="https://example.org/me/r",
+        provider=provider,
+        url_template="https://cdn.example.org/{path}" if provider == "custom" else "",
+    )
+    preamble = _preamble(shelf)
+    assert "raw URL" in preamble
+    for host in ("GitHub", "GitLab", "Gitea"):
+        assert (host in preamble) == (host == own_host), host
+
+
+def test_github_preamble_is_byte_for_byte_what_it_was(tmp_path: Path):
+    # Every shelf built so far stores this text; a github shelf must not turn
+    # stale-index over a reworded default.
+    shelf = Shelf(tmp_path / "s").init(remote="https://github.com/me/r")
+    assert _preamble(shelf) == (
+        "This is the navigation index for the document shelf. Each entry below "
+        "links to a Markdown file on GitHub (raw URL) — an AI assistant can fetch "
+        "only the section it needs instead of loading the entire collection. Large "
+        "documents are split by chapter; follow the section links for those."
+    )
+
+
+def test_config_written_before_the_fix_gets_the_provider_preamble(tmp_path: Path):
+    # Earlier versions stored the GitHub default whatever the provider; it is
+    # still the default and renders as the provider's.
+    shelf = Shelf(tmp_path / "s").init(provider="none")
+    meta_path = shelf.root / SHELF_METADATA_FILENAME
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    index_path = shelf.root / "INDEX.md"
+    index = index_path.read_text(encoding="utf-8")
+    meta_path.write_text(json.dumps({**cfg, "preamble": DEFAULT_PREAMBLE}), encoding="utf-8")
+    index_path.write_text(index.replace(cfg["preamble"], DEFAULT_PREAMBLE), encoding="utf-8")
+
+    reloaded = Shelf(shelf.root)
+    assert any(f.rule == "stale-index" for f in reloaded.doctor())
+    reloaded.rebuild_index()
+    assert "relative to this index" in _preamble(reloaded)
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab", "gitea", "custom", "none"])
+def test_own_preamble_is_kept_whatever_the_provider(tmp_path: Path, provider: str):
+    shelf = Shelf(tmp_path / "s").init(remote="https://github.com/me/r")
+    meta_path = shelf.root / SHELF_METADATA_FILENAME
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    cfg["preamble"] = "Read INDEX first; this shelf lives on GitHub."
+    meta_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    # Switching the provider through init re-renders the index, not the intro.
+    Shelf(shelf.root).init(
+        provider=provider,
+        url_template="https://cdn.example.org/{path}" if provider == "custom" else "",
+    )
+    assert _preamble(shelf) == "Read INDEX first; this shelf lives on GitHub."
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert cfg["preamble"] == "Read INDEX first; this shelf lives on GitHub."
+
+
 def test_gitlab_provider_enriches_search_and_read(tmp_path: Path):
     from docshelf_mcp import tools as t
 
@@ -2096,3 +2232,273 @@ def test_colliding_category_dirs_skips_a_declared_sidecar(tmp_path: Path):
     (sidecar / "paper.pdf").write_bytes(b"%PDF-1.4 original")
 
     assert [f for f in shelf.doctor() if f.rule == "colliding-category-dirs"] == []
+
+
+# ---------------------------------------------------------------- #128 slugs
+
+
+def _russian_manual(path: Path) -> Path:
+    body = "Текст раздела для проверки. " * 600  # ~30 KB per chapter
+    path.write_text(
+        "# Руководство\n\n"
+        + "\n\n".join(
+            f"## {heading}\n\n{body}"
+            for heading in ("Быстрый старт", "Настройка сети", "Подготовка файла")
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_add_document_keeps_cyrillic_letters_in_file_names(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    plain = tmp_path / "plain.md"
+    plain.write_text("# Быстрый старт\n\nТекст.\n", encoding="utf-8")
+    result = shelf.add_document(plain, category="Ёлки", title="Быстрый старт", split=False)
+    assert result.document_path == shelf.root / "docs" / "ёлки" / "быстрый-старт.md"
+
+    split = shelf.add_document(
+        _russian_manual(tmp_path / "manual.md"), category="Ёлки", title="Руководство"
+    )
+    assert [p.name for p in split.section_paths] == [
+        "001-preamble.md",
+        "002-быстрый-старт.md",
+        "003-настройка-сети.md",
+        "004-подготовка-файла.md",
+    ]
+    assert shelf.doctor() == []
+
+
+def _shelf_built_before_128(tmp_path: Path) -> tuple[Shelf, Path]:
+    """A shelf as docshelf wrote it before #128: every name through the old slug."""
+    from docshelf_mcp.core import shelf as shelf_module
+    from docshelf_mcp.core import splitter
+    from docshelf_mcp.core.slugify import legacy_slugify
+
+    src = _russian_manual(tmp_path / "manual.md")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(shelf_module, "slugify", legacy_slugify)
+        mp.setattr(splitter, "slugify", legacy_slugify)
+        shelf = Shelf(tmp_path / "s").init(name="S")
+        shelf.add_document(src, category="Сетевые настройки", title="Быстрый старт")
+    old = shelf.root / "docs" / "сетевые-настроики" / "быстрыи-старт"
+    assert sorted(p.name for p in old.glob("*.md")) == [
+        "001-preamble.md",
+        "002-быстрыи-старт.md",
+        "003-настроика-сети.md",
+        "004-подготовка-фаила.md",
+        "SUBINDEX.md",
+    ]
+    return Shelf(shelf.root), src
+
+
+def test_shelf_built_before_128_is_reported_and_doctor_fix_renames_sections(tmp_path: Path):
+    shelf, _src = _shelf_built_before_128(tmp_path)
+    category = shelf.root / "docs" / "сетевые-настроики"
+
+    # What doctor says about such a shelf: its splits are out of sync with a
+    # fresh split, nothing else — the old names still render and resolve.
+    assert [(f.rule, f.path, f.fixed) for f in shelf.doctor()] == [
+        ("split-out-of-sync", "docs/сетевые-настроики/быстрыи-старт.md", False)
+    ]
+
+    # The new section files make INDEX.md stale; the same run rebuilds it.
+    fixed = shelf.doctor(fix=True)
+    assert [(f.rule, f.fixed) for f in fixed] == [
+        ("stale-index", True),
+        ("split-out-of-sync", True),
+    ]
+    assert sorted(p.name for p in (category / "быстрыи-старт").glob("*.md")) == [
+        "001-preamble.md",
+        "002-быстрый-старт.md",
+        "003-настройка-сети.md",
+        "004-подготовка-файла.md",
+        "SUBINDEX.md",
+    ]
+    index = (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+    assert "быстрыи-старт/002-быстрый-старт.md" in index
+    assert shelf.doctor() == []
+
+    # The document file is named by its title: rename_document to the same
+    # title moves it, and its sections, to the new name.
+    moved = shelf.rename_document(
+        category="Сетевые настройки", document="Быстрый старт", new_title="Быстрый старт"
+    )
+    assert moved.new_path == "docs/сетевые-настроики/быстрый-старт.md"
+    assert (category / "быстрый-старт" / "002-быстрый-старт.md").is_file()
+    assert not (category / "быстрыи-старт").exists()
+    assert shelf.doctor() == []
+
+    # A category directory is renamed as a directory.
+    category.rename(shelf.root / "docs" / "сетевые-настройки")
+    shelf.rebuild_index()
+    assert shelf.doctor() == []
+    assert (
+        shelf.remove_document(
+            category="Сетевые настройки", document="Быстрый старт", dry_run=True
+        ).removed_paths[0]
+        == shelf.root / "docs" / "сетевые-настройки" / "быстрый-старт.md"
+    )
+
+
+def test_shelf_built_before_128_is_updated_in_place_not_forked(tmp_path: Path):
+    # Re-adding a document, removing it, listing its category: given the
+    # original title and category, docshelf finds the names the old slug made
+    # instead of starting a second directory and a second copy.
+    from docshelf_mcp import tools as t
+
+    shelf, src = _shelf_built_before_128(tmp_path)
+    category = shelf.root / "docs" / "сетевые-настроики"
+
+    listed = t.list_documents(
+        t.ListDocumentsInput(shelf_path=str(shelf.root), category="Сетевые настройки")
+    )
+    assert listed["total_documents"] == 1
+
+    readd = shelf.add_document(src, category="Сетевые настройки", title="Быстрый старт")
+    assert readd.document_path == category / "быстрыи-старт.md"
+    assert readd.overwritten
+    assert [p.name for p in readd.section_paths][1] == "002-быстрый-старт.md"
+    assert sorted(p.name for p in (shelf.root / "docs").iterdir()) == ["сетевые-настроики"]
+    assert sorted(p.name for p in category.glob("*.md")) == ["быстрыи-старт.md"]
+    assert shelf.doctor() == []
+
+    removed = shelf.remove_document(category="Сетевые настройки", document="Быстрый старт")
+    assert removed.removed_paths == [category / "быстрыи-старт.md", category / "быстрыи-старт"]
+
+
+def test_old_slug_lookup_never_takes_another_documents_file(tmp_path: Path):
+    # "Всё" folds to "все" under the old rule; a document titled "Все" at
+    # все.md is a different document and must not answer for it.
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    src = tmp_path / "all.md"
+    src.write_text("# Все\n\nТекст.\n", encoding="utf-8")
+    shelf.add_document(src, category="docs", title="Все", split=False)
+
+    with pytest.raises(FileNotFoundError):
+        shelf.remove_document(category="docs", document="Всё")
+    added = shelf.add_document(src, category="docs", title="Всё", split=False)
+    assert added.document_path.name == "всё.md"
+    assert not added.overwritten
+
+
+# ------------------------------------------- dividing big chapters (#129)
+
+
+def _manual(path: Path, parts: int = 20) -> Path:
+    # The issue's document: a 67 KB chapter "Big" of 20 ### parts.
+    path.write_text(
+        "# Manual\n\n## Small\n\nIntro.\n\n## Big\n\n"
+        + "".join(
+            f"### Part {i}\n\n" + ("Lorem ipsum dolor sit amet. " * 120) + "\n\n"
+            for i in range(1, parts + 1)
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_chapter_over_the_threshold_is_divided_into_its_h3_parts(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(remote="o/r")
+    result = shelf.add_document(_manual(tmp_path / "m.md"), category="guides", title="Manual")
+    split_dir = shelf.root / "docs" / "guides" / "manual"
+    threshold = shelf.config.split_threshold_bytes
+
+    names = [p.name for p in result.section_paths]
+    assert names[:3] == ["001-preamble.md", "002-small.md", "003-00-big.md"]
+    parts = names[3:]
+    assert parts == [f"003-{i:02d}-part-{i}.md" for i in range(1, 21)]
+    assert all((split_dir / n).stat().st_size < threshold for n in names)
+    assert not (split_dir / "003-big.md").exists()
+
+    subindex = (split_dir / "SUBINDEX.md").read_text(encoding="utf-8")
+    assert "- [Big](003-00-big.md)" in subindex
+    for i, name in enumerate(parts, start=1):
+        assert f"  - [Part {i}]({name})" in subindex
+    assert shelf.doctor() == []
+
+
+def test_inline_index_nests_the_parts_under_their_chapter(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(provider="none")
+    # Three ~3.4 KB parts make no 50 KB chapter: lower the bar instead.
+    shelf.config.index_style = "inline"
+    shelf.config.split_threshold_bytes = 4096
+    shelf.save_config()
+    shelf.add_document(_manual(tmp_path / "m.md", parts=3), category="guides", title="Manual")
+
+    index = (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+    base = "docs/guides/manual"
+    assert (
+        f"- [Big]({base}/003-00-big.md)\n"
+        f"  - [Part 1]({base}/003-01-part-1.md)\n"
+        f"  - [Part 2]({base}/003-02-part-2.md)\n"
+        f"  - [Part 3]({base}/003-03-part-3.md)\n"
+    ) in index
+    assert shelf.doctor() == []
+
+
+def test_chapters_under_the_threshold_are_not_divided(tmp_path: Path):
+    # The other split tests' documents: five ~14 KB chapters, none over 50 KB.
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    result = shelf.add_document(_big_markdown(tmp_path / "big.md"), category="big", title="Doc")
+    assert [p.name for p in result.section_paths] == [
+        "001-preamble.md",
+        *(f"{i + 2:03d}-section-{i}.md" for i in range(5)),
+    ]
+
+
+def test_remove_and_rename_carry_every_part_of_a_divided_chapter(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    shelf.add_document(_manual(tmp_path / "m.md"), category="guides", title="Manual")
+    guides = shelf.root / "docs" / "guides"
+
+    renamed = shelf.rename_document(
+        category="guides", document="Manual", new_title="Handbook", new_category="books"
+    )
+    assert renamed.moved and renamed.was_split
+    moved = shelf.root / "docs" / "books" / "handbook"
+    assert len(list(moved.glob("003-*.md"))) == 21
+    assert not (guides / "manual").exists()
+    assert [(f.rule, f.path) for f in shelf.doctor()] == [("empty-category", "docs/guides")]
+
+    removed = shelf.remove_document(category="books", document="Handbook")
+    assert removed.was_split
+    assert not moved.exists() and not (moved.parent / "handbook.md").exists()
+    assert "Part 1" not in (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+
+
+def test_search_returns_a_part_not_the_whole_chapter(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    src = _manual(tmp_path / "m.md")
+    src.write_text(
+        src.read_text(encoding="utf-8").replace("### Part 7\n\n", "### Part 7\n\nzebrafinch\n\n"),
+        encoding="utf-8",
+    )
+    shelf.add_document(src, category="guides", title="Manual")
+    hits = shelf.search("zebrafinch")
+    assert [h["relative_path"] for h in hits] == ["docs/guides/manual/003-07-part-7.md"]
+
+
+def test_split_written_before_129_is_reported_and_doctor_fix_divides_it(tmp_path: Path):
+    # A shelf built before #129 holds the big chapter as one 003-big.md. It
+    # is out of sync with a fresh split now; doctor(fix=True) divides it.
+    from docshelf_mcp.core.splitter import split_by_h2, write_split_files
+
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    shelf.add_document(_manual(tmp_path / "m.md"), category="guides", title="Manual")
+    split_dir = shelf.root / "docs" / "guides" / "manual"
+    parent = (shelf.root / "docs" / "guides" / "manual.md").read_text(encoding="utf-8")
+    write_split_files(split_by_h2(parent), split_dir)  # what add_document wrote before
+    shelf.rebuild_index()
+    assert sorted(p.name for p in split_dir.glob("0*.md")) == [
+        "001-preamble.md",
+        "002-small.md",
+        "003-big.md",
+    ]
+
+    assert [(f.rule, f.path) for f in shelf.doctor()] == [
+        ("split-out-of-sync", "docs/guides/manual.md")
+    ]
+    shelf.doctor(fix=True)
+    assert len(list(split_dir.glob("003-*.md"))) == 21
+    assert shelf.doctor() == []

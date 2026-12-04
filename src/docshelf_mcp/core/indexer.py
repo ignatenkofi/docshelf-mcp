@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from docshelf_mcp.core.fsutil import atomic_write_text
+from docshelf_mcp.core.slugify import slugify
 
 __all__ = [
     "DocumentEntry",
@@ -33,6 +34,9 @@ __all__ = [
     "UrlResolver",
     "URL_PROVIDERS",
     "DEFAULT_PREAMBLE",
+    "DEFAULT_PREAMBLES",
+    "default_preamble",
+    "resolve_preamble",
     "DEFAULT_HINTS",
     "FOOTER_MARKER",
     "IndexHints",
@@ -63,13 +67,46 @@ class DocumentEntry:
     section_paths: list[str] = field(default_factory=list)
 
 
-DEFAULT_PREAMBLE = (
-    "This is the navigation index for the document shelf. "
-    "Each entry below links to a Markdown file on GitHub (raw URL) — "
-    "an AI assistant can fetch only the section it needs instead of "
-    "loading the entire collection. Large documents are split by chapter; "
-    "follow the section links for those."
-)
+def default_preamble(provider: str) -> str:
+    """The INDEX.md intro docshelf writes for a shelf with this URL provider.
+
+    It says what the links are (#127): raw URLs on GitHub for ``github`` (the
+    wording every earlier version wrote, kept byte for byte), raw URLs without
+    naming a host for ``gitlab``, ``gitea``, ``custom`` and an unknown provider,
+    and paths relative to INDEX.md for ``none``.
+    """
+    if provider == "none":
+        links = "by its path relative to this index"
+        verb = "read"
+    elif provider in ("github", ""):  # "" is github, as in UrlResolver
+        links = "on GitHub (raw URL)"
+        verb = "fetch"
+    else:
+        links = "by its raw URL"
+        verb = "fetch"
+    return (
+        "This is the navigation index for the document shelf. "
+        f"Each entry below links to a Markdown file {links} — "
+        f"an AI assistant can {verb} only the section it needs instead of "
+        "loading the entire collection. Large documents are split by chapter; "
+        "follow the section links for those."
+    )
+
+
+#: The default intro of a ``github`` shelf, and ``ShelfConfig.preamble``'s
+#: default. Every earlier version wrote it into ``.docshelf.json`` whatever
+#: the provider; :func:`resolve_preamble` reads it as "the default".
+DEFAULT_PREAMBLE = default_preamble("github")
+
+#: Every intro :func:`default_preamble` writes. A preamble outside this set is
+#: the user's own and is rendered as is.
+DEFAULT_PREAMBLES = frozenset(default_preamble(p) for p in ("github", "gitlab", "none"))
+
+
+def resolve_preamble(preamble: str, provider: str) -> str:
+    """``preamble`` as INDEX.md renders it: a docshelf default becomes the
+    provider's (:func:`default_preamble`), the user's own text stays as is."""
+    return default_preamble(provider) if preamble in DEFAULT_PREAMBLES else preamble
 
 
 #: How the last line of INDEX.md and of every SUBINDEX.md begins, whatever
@@ -378,14 +415,83 @@ def _pretty_section(section_relpath: str) -> str:
     than title-cased, so ``str.capitalize`` doesn't mangle it into ``Ii`` /
     ``Vii`` / ``Xiv`` (#54).
     """
-    stem = Path(section_relpath).stem
-    stem = re.sub(r"^\d+-", "", stem)
+    return _pretty_label(re.sub(r"^\d+-", "", Path(section_relpath).stem))
+
+
+def _pretty_label(stem: str) -> str:
+    """A section's label from its file stem, numbers already taken off."""
     text = stem.replace("-", " ").replace("_", " ").strip()
     if not text:
         return stem
     if re.fullmatch(r"[ivxlcdm]+", text, re.IGNORECASE):
         return text.upper()
     return text.capitalize()
+
+
+_NUMBERED = re.compile(r"^(\d+)-(.*)$")
+
+
+@dataclass
+class _SectionNode:
+    """One line of a section list, with the lines nested under it."""
+
+    #: The leading number the node was grouped by.
+    number: str
+    #: The file this line links to; None for a group with no head piece,
+    #: whose children are listed at its own depth.
+    path: str | None
+    label: str
+    children: list[_SectionNode] = field(default_factory=list)
+
+
+def _section_tree(section_paths: list[str]) -> list[_SectionNode]:
+    """Section files as a tree: ``003-00-big.md`` heads its ``003-MM-…`` pieces.
+
+    Files sharing a leading number are one divided section (#129) — every
+    section's number is its own, so only the pieces of one share it. The
+    piece numbered 0 is the line the others nest under; deeper groups nest
+    the same way. A flat split is a list of leaves, labelled as always.
+    """
+    return _group_sections([(p, Path(p).stem) for p in section_paths])
+
+
+def _group_sections(items: list[tuple[str, str]]) -> list[_SectionNode]:
+    buckets: dict[str, list[tuple[str, str]]] = {}
+    for path, stem in items:
+        m = _NUMBERED.match(stem)
+        if m is None:  # nothing left to group by: a leaf of its own
+            buckets[f"\0{path}"] = [(path, stem)]
+            continue
+        buckets.setdefault(m.group(1), []).append((path, m.group(2)))
+    nodes: list[_SectionNode] = []
+    for number, members in buckets.items():
+        if number.startswith("\0"):
+            path, stem = members[0]
+            nodes.append(_SectionNode("", path, _pretty_label(stem)))
+        elif len(members) == 1 or not all(_NUMBERED.match(stem) for _p, stem in members):
+            # One file, or files sharing a number that docshelf did not
+            # write as pieces (a hand-made 003-notes.md): plain leaves.
+            nodes.extend(_SectionNode(number, path, _pretty_label(stem)) for path, stem in members)
+        else:
+            children = _group_sections(members)
+            if children and children[0].path is not None and not children[0].number.strip("0"):
+                head = children.pop(0)
+                nodes.append(_SectionNode(number, head.path, head.label, head.children + children))
+            else:
+                nodes.append(_SectionNode(number, None, "", children))
+    return nodes
+
+
+def _section_lines(nodes: list[_SectionNode], render, depth: int = 0) -> list[str]:
+    """``- …`` lines for ``nodes``, two spaces of indent per level."""
+    lines: list[str] = []
+    for node in nodes:
+        if node.path is None:
+            lines.extend(_section_lines(node.children, render, depth))
+            continue
+        lines.append("  " * depth + render(node))
+        lines.extend(_section_lines(node.children, render, depth + 1))
+    return lines
 
 
 def _subindex_relpath(entry: DocumentEntry) -> str:
@@ -440,12 +546,14 @@ def build_subindex(
     )
     lines.append("")
 
-    for sect in entry.section_paths:
-        label = _pretty_section(sect)
-        target = link_target(sect, Path(sect).name)
-        size = sizes.get(sect)
+    def section_line(node: _SectionNode) -> str:
+        target = link_target(node.path, Path(node.path).name)
+        size = sizes.get(node.path)
         suffix = f" (~{size // 1024} KB)" if size is not None else ""
-        lines.append(f"- [{label}]({target}){suffix}")
+        return f"- [{node.label}]({target}){suffix}"
+
+    # A divided chapter's pieces are nested under its head (#129).
+    lines.extend(_section_lines(_section_tree(entry.section_paths), section_line))
     lines.append("")
 
     lines.extend(_footer(" — ", hints.subindex_footer))
@@ -512,7 +620,9 @@ def build_index(
         entries: From :func:`scan_shelf`.
         remote: Repository remote URL. Empty string disables absolute links.
         branch: Branch for raw URLs.
-        preamble: Intro paragraph below the H1.
+        preamble: Intro paragraph below the H1. A docshelf default
+            (:data:`DEFAULT_PREAMBLES`) is replaced by the one for
+            ``provider``; any other text is rendered as given.
         category_order: Optional pinned order for the first N categories.
             Unknown categories follow in alphabetical order.
         index_style: How split documents are rendered — ``"inline"`` lists
@@ -539,6 +649,7 @@ def build_index(
     if remote:
         lines.append(f"Repo: <{remote}>")
         lines.append("")
+    preamble = resolve_preamble(preamble, provider)
     if preamble:
         lines.append(preamble)
         lines.append("")
@@ -547,12 +658,20 @@ def build_index(
     for e in entries:
         by_cat.setdefault(e.category, []).append(e)
 
+    # category_order names a category the way init/add_document were given it
+    # or by its directory; both meet at the slug (#126). Before #126 init wrote
+    # the given name ("Zeta Docs") while the documents went to its slug
+    # (docs/zeta-docs/), so a literal match never found the directory.
+    by_slug: dict[str, list[str]] = {}
+    for cat in sorted(by_cat.keys()):
+        by_slug.setdefault(slugify(cat, max_len=80), []).append(cat)
     seen: set[str] = set()
     ordered: list[str] = []
-    for cat in category_order or []:
-        if cat in by_cat:
-            ordered.append(cat)
-            seen.add(cat)
+    for wanted in category_order or []:
+        for cat in by_slug.get(slugify(wanted, max_len=80), []):
+            if cat not in seen:
+                ordered.append(cat)
+                seen.add(cat)
     for cat in sorted(by_cat.keys()):
         if cat not in seen:
             ordered.append(cat)
@@ -632,13 +751,14 @@ def _render_entry(
         )
         lines.append("")
     else:
-        for sect in entry.section_paths:
-            sect_label = _pretty_section(sect)
-            sect_url = resolver(sect)
+
+        def section_line(node: _SectionNode) -> str:
+            sect_url = resolver(node.path)
             if sect_url:
-                lines.append(f"- [{sect_label}]({sect_url})")
-            else:
-                lines.append(f"- {sect_label} (`{sect}`)")
+                return f"- [{node.label}]({sect_url})"
+            return f"- {node.label} (`{node.path}`)"
+
+        lines.extend(_section_lines(_section_tree(entry.section_paths), section_line))
         lines.append("")
         lines.append(f"  *(sections: {len(entry.section_paths)})*")
         lines.append("")

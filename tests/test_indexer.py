@@ -6,6 +6,7 @@ import pytest
 
 from docshelf_mcp.core.indexer import (
     DEFAULT_HINTS,
+    DEFAULT_PREAMBLE,
     FOOTER_MARKER,
     SUBINDEX_FILENAME,
     DocumentEntry,
@@ -359,6 +360,15 @@ def test_build_index_none_provider_relative_links():
     # Relative link to the doc, no absolute host.
     assert "(docs/routers/r.md)" in out
     assert "raw.githubusercontent.com" not in out
+    # The default intro says what these links are (#127).
+    assert "GitHub" not in out and "raw URL" not in out
+
+
+def test_build_index_keeps_a_callers_own_preamble_for_provider_none():
+    entries = [DocumentEntry("routers", "R", "", "docs/routers/r.md", 2048)]
+    out = build_index("S", entries, provider="none", preamble="Fetch from GitHub.")
+    assert "Fetch from GitHub." in out
+    assert DEFAULT_PREAMBLE in build_index("S", entries, provider="github")
 
 
 def test_build_index_entry_links_title_and_prints_filename_once():
@@ -505,3 +515,34 @@ def test_subindex_labels_roman_numeral_sections(tmp_path: Path):
     assert "[Ii]" not in text and "[Vii]" not in text and "[Xiv]" not in text
     # A non-Roman multi-word stem is unaffected.
     assert "[Power supplies]" in text
+
+
+def test_subindex_nests_the_pieces_of_divided_sections():
+    # #129: files sharing a leading number are the pieces of one section; the
+    # piece numbered 0 is the line the rest nest under, at any depth. A group
+    # without one (a blank preamble head) stays at its own level, and files
+    # docshelf would not have numbered alike stay plain leaves.
+    names = [
+        "001-01-a.md",
+        "001-02-b.md",
+        "002-00-big.md",
+        "002-01-x.md",
+        "002-02-00-y.md",
+        "002-02-01-z.md",
+        "003-end.md",
+        "003-notes.md",
+    ]
+    entry = DocumentEntry(
+        "c", "Doc", "", "docs/c/doc.md", 100_000, section_paths=[f"docs/c/doc/{n}" for n in names]
+    )
+    lines = [line for line in build_subindex(entry).splitlines() if line.lstrip().startswith("- ")]
+    assert lines == [
+        "- [A](001-01-a.md)",
+        "- [B](001-02-b.md)",
+        "- [Big](002-00-big.md)",
+        "  - [X](002-01-x.md)",
+        "  - [Y](002-02-00-y.md)",
+        "    - [Z](002-02-01-z.md)",
+        "- [End](003-end.md)",
+        "- [Notes](003-notes.md)",
+    ]

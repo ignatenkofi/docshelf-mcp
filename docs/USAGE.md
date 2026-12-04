@@ -43,7 +43,7 @@ Bootstrap a new shelf directory. Safe to call against an existing shelf to updat
 }
 ```
 
-After running this, the directory contains `.docshelf.json`, `INDEX.md`, `.gitignore`, and `docs/{guides,specs,tutorials}/`.
+After running this, the directory contains `.docshelf.json`, `INDEX.md`, `.gitignore`, and `docs/{guides,specs,tutorials}/`. Each category is created under the slug `add_document` files documents under, and that slug goes into `category_order`: `"Zeta Docs"` becomes `docs/zeta-docs/`. `INDEX.md` lists the categories in `category_order` first, matched to the directories by slug, then the rest alphabetically.
 
 `provider` decides the link every `INDEX.md` entry gets (and `SUBINDEX.md`, and the URL in `search` / `read_document` responses). Host, owner and repo come from `github_remote` — despite the name, any host's https or ssh remote (`git@gitlab.com:me/my-docs.git` works the same). For `docs/guides/router-setup.md` on branch `main`:
 
@@ -56,6 +56,8 @@ After running this, the directory contains `.docshelf.json`, `INDEX.md`, `.gitig
 | `none` | not needed | `docs/guides/router-setup.md`, relative to the shelf root, for a shelf read offline |
 
 Without `github_remote`, `github`, `gitlab` and `gitea` have nothing to build a link from: entries render as title and filename, with no link.
+
+The intro paragraph under the `INDEX.md` heading follows `provider` too: `github` says the entries link to raw URLs on GitHub, `gitlab`, `gitea` and `custom` say raw URL without naming a host, and `none` says the links are paths relative to the index. It is `preamble` in `.docshelf.json`; text of your own there is rendered as written whatever the provider.
 
 `custom` covers S3, R2 or any static host. `url_template` takes four placeholders: `{owner}` and `{repo}` (parsed from `github_remote`), `{branch}`, and `{path}` (the shelf-relative path, URL-quoted). For example `"url_template": "https://docs.example.org/{repo}/{branch}/{path}"` with the remote above links that entry to `https://docs.example.org/my-docs/main/docs/guides/router-setup.md`; a template that uses only `{path}` (`https://cdn.example.org/{path}`) needs no remote. `custom` without `url_template` is refused, as is a provider outside the list above. A template with any other placeholder (`{bucket}`) is accepted but renders every entry without a link, so stick to these four.
 
@@ -81,9 +83,11 @@ Add a PDF or Markdown file to the shelf.
 
 The response includes `document_path`, `section_paths`, and `next_steps` (the suggested git command). When a document is split, the response also carries `warnings` (+ `warning_count`) — heuristic flags for section headings that look like PDF-extraction artefacts (`toc-leak`, `unit-fragment`, `table-residue`, `near-duplicate`). These are detection only; nothing is rewritten. `rebuild_index` reports the same warnings across the whole shelf.
 
-Pass an optional `slug` to decouple the on-disk filename from the display title. By default the filename is the slugified `title`, so a non-latin title yields a non-latin filename. With `slug` set, the document is written to `docs/<category>/<slug>.md` (the slug is itself slugified for filesystem safety) while `title` stays the INDEX/heading text untouched — e.g. `"slug": "2026-07-22-m1-build-sprint"` with `"title": "Сессия: M1 собран за день"` lands a latin, date-prefixed file with the Cyrillic title in `INDEX.md`. A `null`/blank slug keeps the title-derived filename.
+Pass an optional `slug` to decouple the on-disk filename from the display title. By default the filename is the slugified `title`, so a non-latin title yields a non-latin filename: `"Быстрый старт"` is `быстрый-старт.md`. Marks over Latin letters are dropped (`"Café"` is `cafe.md`); letters of other alphabets keep theirs. With `slug` set, the document is written to `docs/<category>/<slug>.md` (the slug is itself slugified for filesystem safety) while `title` stays the INDEX/heading text untouched — e.g. `"slug": "2026-07-22-m1-build-sprint"` with `"title": "Сессия: M1 собран за день"` lands a latin, date-prefixed file with the Cyrillic title in `INDEX.md`. A `null`/blank slug keeps the title-derived filename.
 
 `overwrite` (default `false`) matters only when another document already holds the target path. Re-adding the **same** title in the same category is an in-place update and needs no flag. A **different** title that slugifies to the same path — `"Router setup!"` after `"Router Setup"`, both `docs/guides/router-setup.md` — fails with `DocumentExistsError` naming the existing title, before anything is written; with `"overwrite": true` the file and its `.meta.json` title are replaced. The response's `overwritten` is `true` whenever an existing file was replaced, by either route.
+
+With `split` on, a document over `split_threshold_bytes` (50 KB by default) with at least two `## ` headings is split into one `NNN-<slug>.md` per chapter. A chapter still over the threshold is divided at its `### ` headings (`#### ` when it has none; a part still over it once more at `#### `), outside code blocks: `003-00-<chapter>.md` keeps the chapter heading and its intro, `003-01-…`, `003-02-…` the parts, all in the same directory and listed in `section_paths` in document order. `SUBINDEX.md` nests the parts under their chapter.
 
 A document's sections live in `docs/<category>/<stem>/`, and docshelf rewrites that directory wholesale — on a re-split, and by deleting it when re-added content no longer qualifies for splitting. So `add_document` refuses with `SplitDirConflictError` when a directory of that name already exists and is **not** a docshelf split directory: it holds anything besides `NNN-*.md` section files and `SUBINDEX.md` (an `images/` folder, a sidecar of originals, your own notes), a subdirectory or a symlink, or is a symlink itself; the error names which. The check runs before conversion, nothing is written, and neither `overwrite: true` nor declaring the directory in `shelf.yml` `extra_dirs` lifts it — `overwrite` replaces a document, not a directory. Pick a distinct title/`slug`, or move the directory aside.
 
@@ -152,13 +156,15 @@ Check the shelf for drift and optionally apply the safe fixes. Read-only by defa
 
 ```jsonc
 {
-  "fix": false  // true = prune stale meta entries, delete orphaned split dirs (split-shaped only), rebuild INDEX
+  "fix": false  // true = prune stale meta entries, delete orphaned split dirs (split-shaped only), re-split out-of-sync documents from their parent, rebuild INDEX
 }
 ```
 
 Reports `findings` (each with `rule`, `severity`, `path`, `detail`, `suggested_fix`, `fixed`) plus a `by_rule` summary. Rules: `stale-meta-entry`, `orphaned-split-dir`, `split-out-of-sync`, `split-dir-conflict`, `uncommitted-split-dir`, `stale-index`, `duplicate-title`, `empty-category`, `corrupt-meta`, `meta-shape`, `colliding-category-dirs`, `unknown-provider`, `custom-without-template`, and `docshelf-config-conflict`. Findings are sorted so runs diff cleanly. With `fix=true`, only the safe subset is applied; everything else stays report-only.
 
-`orphaned-split-dir` (warning) names any directory under a category that has no parent `<stem>.md`. `fix=true` deletes it **only when it is shaped like a docshelf split** — nothing but `NNN-*.md` section files and `SUBINDEX.md` (plus `.DS_Store`-style OS litter), no subdirectories. Any other orphaned directory — an `images/` folder, a sidecar of originals — is reported with the same rule but left in place with `fixed: false`; the finding says so. So is a directory docshelf cannot read: it is reported, not a reason for the run to fail. `split-out-of-sync` likewise only compares a document against a same-name directory of that shape. Since this means `fix=true` can delete directories, the tool is annotated `destructiveHint: true`.
+`orphaned-split-dir` (warning) names any directory under a category that has no parent `<stem>.md`. `fix=true` deletes it **only when it is shaped like a docshelf split** — nothing but `NNN-*.md` section files and `SUBINDEX.md` (plus `.DS_Store`-style OS litter), no subdirectories. Any other orphaned directory — an `images/` folder, a sidecar of originals — is reported with the same rule but left in place with `fixed: false`; the finding says so. So is a directory docshelf cannot read: it is reported, not a reason for the run to fail. Since this means `fix=true` can delete directories, the tool is annotated `destructiveHint: true`.
+
+`split-out-of-sync` (warning) names a split document whose section files are not the ones a fresh split of its `<stem>.md` would write: the parent was edited after the split, a section file was renamed or deleted, or an earlier docshelf named the sections differently (see the CHANGELOG, #128). Only a same-name directory shaped like a docshelf split is compared. The sections are a copy of the parent, so `fix=true` writes them again from it — what re-adding the document does, without the original source — and the index lists the new files. Edits made inside the old section files are not carried over. A directory holding anything docshelf did not write is a `split-dir-conflict` and is not rewritten.
 
 Directories a [shelf-spec](https://github.com/ignatenkofi/openshelf) `shelf.yml` declares in `extra_dirs` (shelf-root-relative, e.g. `docs/attachments` or `docs/guides/originals/`) are skipped the way the spec's validator skips them: never reported as an orphaned split, an empty category or a colliding category directory, and never deleted. Declare a sidecar there to keep it next to the documents without a finding — unless it sits at a document's split path: re-adding that document refuses on it all the same, so it stays a `split-dir-conflict`.
 

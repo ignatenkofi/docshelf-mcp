@@ -1,4 +1,4 @@
-"""Markdown cleanup + H2 splitter.
+"""Markdown cleanup + heading splitter.
 
 The PDF→Markdown step (e.g. ``pymupdf4llm``) routinely produces a few
 artefacts that make the result hard for an LLM (or a human) to read:
@@ -10,7 +10,11 @@ artefacts that make the result hard for an LLM (or a human) to read:
 a long document into one section per ``## `` heading, returning
 ``[(title, body), ...]`` so the caller can write each section to its own
 file. :func:`write_split_files` is the on-disk variant that handles
-collisions, numbered prefixes, and an idempotent directory rewrite.
+collisions, numbered prefixes, and an idempotent directory rewrite. Given a
+threshold, it also divides a section larger than it at its ``### `` headings
+(then ``#### ``), so one chapter is not one file however big it is (#129):
+the pieces stay in the same directory as ``NNN-MM-slug.md`` (see
+:func:`plan_split`).
 
 All three of cleanup, H2 counting, and H2 slicing are **fence-aware**: a
 ``## `` or ``# `` line inside a fenced code block (```` ``` ```` or
@@ -35,6 +39,7 @@ from docshelf_mcp.core.slugify import slugify
 __all__ = [
     "clean_markdown",
     "split_by_h2",
+    "plan_split",
     "write_split_files",
     "is_split_dir",
     "inspect_split_dir",
@@ -59,6 +64,14 @@ _FAKE_H1 = re.compile(
 )
 
 _H2_RE = re.compile(r"^## (.+?)\s*$")
+
+#: The deepest heading a section is divided at: ``###``, then ``####`` (#129).
+MAX_SPLIT_LEVEL = 4
+
+#: A heading line of each level :func:`write_split_files` cuts at.
+_HEADING_AT = {
+    level: re.compile(rf"^{'#' * level} (.+?)\s*$") for level in range(2, MAX_SPLIT_LEVEL + 1)
+}
 
 #: A fenced-code delimiter line: up to 3 leading spaces, then a run of >=3
 #: backticks or tildes, then an optional info string. Follows CommonMark
@@ -199,6 +212,26 @@ def should_split(text: str, threshold_bytes: int = DEFAULT_SPLIT_THRESHOLD_BYTES
     return h2_count >= 2
 
 
+def _cut_at(text: str, level: int, head_title: str) -> list[tuple[str, str]]:
+    """Cut ``text`` before every heading of ``level`` outside a code fence.
+
+    The first piece is what comes before the first such heading, titled
+    ``head_title`` — returned even when blank, so a caller knows whether
+    there was one. Every other piece starts at its heading line.
+    """
+    pattern = _HEADING_AT[level]
+    pieces: list[tuple[str, list[str]]] = [(head_title, [])]
+    for line, in_code in _iter_code_flags(text.splitlines()):
+        m = None if in_code else pattern.match(line)
+        if m:
+            pieces.append((m.group(1).strip(), [line]))
+        else:
+            # Fenced heading lines and both fence markers land here, so each
+            # piece keeps balanced fences (no orphan closer next door).
+            pieces[-1][1].append(line)
+    return [(title, "\n".join(body).rstrip() + "\n") for title, body in pieces]
+
+
 def split_by_h2(text: str) -> list[tuple[str, str]]:
     """Split a Markdown string on H2 boundaries.
 
@@ -209,21 +242,97 @@ def split_by_h2(text: str) -> list[tuple[str, str]]:
     Each body starts at its ``## `` heading line — so writing the body verbatim
     to a file preserves the heading.
     """
-    sections: list[tuple[str, list[str]]] = [("preamble", [])]
-    for line, in_code in _iter_code_flags(text.splitlines()):
-        m = None if in_code else _H2_RE.match(line)
-        if m:
-            title = m.group(1).strip()
-            sections.append((title, [line]))
-        else:
-            # Fenced ``## `` lines and both fence markers land here, so each
-            # section body keeps balanced fences (no orphan closer next door).
-            sections[-1][1].append(line)
-
-    if not "\n".join(sections[0][1]).strip():
+    sections = _cut_at(text, 2, "preamble")
+    if not sections[0][1].strip():
         sections.pop(0)
+    return sections
 
-    return [(title, "\n".join(body).rstrip() + "\n") for title, body in sections]
+
+def _divide(title: str, body: str, level: int, threshold_bytes: int) -> list[tuple[int, str, str]]:
+    """The numbered pieces of a section over ``threshold_bytes``, cut at the
+    first heading level below ``level`` that yields two pieces or more.
+
+    The head — what precedes the first such heading, the section's own
+    heading included — is piece 0 and keeps the section's title; a blank one
+    is left out. Returns ``[]`` when the section is small enough or has no
+    deeper heading to cut at. The last element of each piece is the level it
+    was cut at, so its own pieces are looked for one level further down.
+    """
+    if len(body.encode("utf-8")) <= threshold_bytes:
+        return []
+    for deeper in range(level + 1, MAX_SPLIT_LEVEL + 1):
+        head, *rest = _cut_at(body, deeper, title)
+        if not rest:
+            continue
+        pieces = ([(0, *head)] if head[1].strip() else []) + [
+            (number, *piece) for number, piece in enumerate(rest, start=1)
+        ]
+        if len(pieces) >= 2:
+            return [(number, t, b, deeper) for number, t, b in pieces]
+    return []
+
+
+def _plan_section(
+    prefix: str,
+    title: str,
+    slug: str,
+    body: str,
+    level: int,
+    threshold_bytes: int | None,
+    out: list[tuple[str, str, str]],
+) -> None:
+    pieces = _divide(title, body, level, threshold_bytes) if threshold_bytes is not None else []
+    if not pieces:
+        out.append((f"{prefix}-{slug}.md", title, body))
+        return
+    # One width for the whole group, so the names sort in piece order.
+    width = max(2, len(str(pieces[-1][0])))
+    for number, piece_title, piece_body, cut_level in pieces:
+        piece_slug = slug if number == 0 else (slugify(piece_title) or "section")
+        _plan_section(
+            f"{prefix}-{number:0{width}d}",
+            piece_title,
+            piece_slug,
+            piece_body,
+            cut_level,
+            threshold_bytes,
+            out,
+        )
+
+
+def plan_split(
+    sections: list[tuple[str, str]],
+    *,
+    threshold_bytes: int | None = None,
+) -> list[tuple[str, str, str]]:
+    """The files :func:`write_split_files` writes: ``[(filename, title, body)]``.
+
+    Section ``N`` of :func:`split_by_h2` is ``NNN-<slug>.md``. With
+    ``threshold_bytes``, a section larger than it is divided at its ``### ``
+    headings — or ``#### `` when it has no ``### `` — outside code fences,
+    and each piece larger than the threshold again one level down, to
+    ``####`` (#129). The pieces stay in the same directory, numbered under
+    the section's: ``003-00-<slug>.md`` holds the section's heading and
+    whatever precedes its first ``### ``, ``003-01-…``, ``003-02-…`` the
+    subsections, ``003-05-00-…`` a subsection divided further. A section no
+    larger than the threshold, or with no deeper heading, stays one file.
+    ``None`` (the default) divides nothing — the H2 split as it always was.
+
+    Names sort in document order: every number in a group has the same
+    width (two digits, more past 99). Sharing a leading number is what makes
+    files one group, since every section's number is its own.
+    """
+    out: list[tuple[str, str, str]] = []
+    used_slugs: set[str] = set()
+    for idx, (title, body) in enumerate(sections, start=1):
+        # slugify() returns "" for an unsluggable heading; fall back to
+        # "section" so the filename stays "NNN-section.md" rather than "NNN-.md".
+        slug = slugify(title) or "section"
+        if slug in used_slugs:
+            slug = f"{slug}-{idx:03d}"
+        used_slugs.add(slug)
+        _plan_section(f"{idx:03d}", title, slug, body, 2, threshold_bytes, out)
+    return out
 
 
 #: A section file as :func:`write_split_files` names it. ``\d{3,}``, not
@@ -311,6 +420,7 @@ def write_split_files(
     target_dir: Path,
     *,
     clean_existing: bool = True,
+    threshold_bytes: int | None = None,
 ) -> list[Path]:
     """Write each ``(title, body)`` section to ``target_dir/NNN-slug.md``.
 
@@ -320,6 +430,9 @@ def write_split_files(
         clean_existing: If True (default), nukes ``target_dir`` first so the
             split is fully idempotent on re-run — but only when it is a split
             directory (:func:`is_split_dir`).
+        threshold_bytes: Divide a section larger than this at its deeper
+            headings, into ``NNN-MM-slug.md`` files (:func:`plan_split`).
+            ``None`` (default) writes one file per section.
 
     Returns:
         List of written :class:`Path` objects, in section order.
@@ -340,16 +453,7 @@ def write_split_files(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     written: list[Path] = []
-    used_slugs: set[str] = set()
-    for idx, (title, body) in enumerate(sections, start=1):
-        # slugify() returns "" for an unsluggable heading; fall back to
-        # "section" so the filename stays "NNN-section.md" rather than "NNN-.md".
-        slug = slugify(title) or "section"
-        if slug in used_slugs:
-            slug = f"{slug}-{idx:03d}"
-        used_slugs.add(slug)
-
-        filename = f"{idx:03d}-{slug}.md"
+    for filename, title, body in plan_split(sections, threshold_bytes=threshold_bytes):
         path = target_dir / filename
 
         # If the body doesn't already start with a heading and the slice has a
@@ -363,23 +467,21 @@ def write_split_files(
     return written
 
 
-def _expected_split_names(sections: list[tuple[str, str]]) -> list[str]:
-    """The ``NNN-slug.md`` filenames :func:`write_split_files` would produce.
+def _expected_split_names(
+    sections: list[tuple[str, str]],
+    *,
+    threshold_bytes: int | None = None,
+) -> list[str]:
+    """The filenames :func:`write_split_files` would produce, sorted.
 
-    Kept in lockstep with :func:`write_split_files`'s naming so a caller (e.g.
-    the shelf doctor) can tell whether an on-disk split matches a fresh one.
-    Returns the names sorted, like ``dir.glob('*.md')`` would.
+    Both come from :func:`plan_split`, so a caller (e.g. the shelf doctor)
+    can tell whether an on-disk split matches a fresh one. Pass the
+    ``threshold_bytes`` the split is written with. Sorted, like
+    ``dir.glob('*.md')`` would list them.
     """
-    names: list[str] = []
-    used_slugs: set[str] = set()
-    for idx, (title, _body) in enumerate(sections, start=1):
-        # Mirror write_split_files' "section" fallback for empty slugs.
-        slug = slugify(title) or "section"
-        if slug in used_slugs:
-            slug = f"{slug}-{idx:03d}"
-        used_slugs.add(slug)
-        names.append(f"{idx:03d}-{slug}.md")
-    return sorted(names)
+    return sorted(
+        name for name, _title, _body in plan_split(sections, threshold_bytes=threshold_bytes)
+    )
 
 
 # --------------------------------------------------------------- section lint

@@ -47,6 +47,7 @@ from docshelf_mcp.core.gitstate import uncommitted_split_dirs
 from docshelf_mcp.core.indexer import (
     DEFAULT_HINTS,
     DEFAULT_PREAMBLE,
+    DEFAULT_PREAMBLES,
     DEFAULT_SUBINDEX_THRESHOLD,
     SUBINDEX_FILENAME,
     URL_PROVIDERS,
@@ -54,10 +55,11 @@ from docshelf_mcp.core.indexer import (
     IndexHints,
     _title_from_filename,
     build_index,
+    default_preamble,
     scan_shelf,
     write_subindexes,
 )
-from docshelf_mcp.core.slugify import slugify
+from docshelf_mcp.core.slugify import legacy_slugify, slugify
 from docshelf_mcp.core.splitter import (
     DEFAULT_SPLIT_THRESHOLD_BYTES,
     SectionWarning,
@@ -502,11 +504,19 @@ class Shelf:
             config.provider = provider
         if url_template:
             config.url_template = url_template
+        # The stored intro follows the provider while it is a docshelf
+        # default (#127); the user's own text is left as written.
+        if config.preamble in DEFAULT_PREAMBLES:
+            config.preamble = default_preamble(config.provider)
         if default_categories:
+            # The directory add_document writes to, and its name in
+            # category_order (#126): "Zeta Docs" is docs/zeta-docs/, not a
+            # second, empty docs/Zeta Docs/ next to it.
             for cat in default_categories:
-                (self.root / "docs" / cat).mkdir(exist_ok=True)
-                if cat not in config.category_order:
-                    config.category_order.append(cat)
+                cat_dir = self._category_dir(cat)
+                cat_dir.mkdir(exist_ok=True)
+                if cat_dir.name not in config.category_order:
+                    config.category_order.append(cat_dir.name)
         config.save(self.root)
         self._config = config
 
@@ -567,7 +577,10 @@ class Shelf:
                 title-derived filename (the default behavior).
             description: Short description (one sentence). Empty by default.
             split: If True (default) and the document is large enough, split it
-                by H2 into a sibling subdirectory.
+                by H2 into a sibling subdirectory; a chapter still larger than
+                ``split_threshold_bytes`` is divided at its ``###`` (then
+                ``####``) headings into ``NNN-MM-slug.md`` files beside the
+                others (:func:`~docshelf_mcp.core.splitter.plan_split`).
             quality: PDF conversion quality preset (``"fast"`` or ``"high"``).
             rebuild_index: If True (default), regenerate INDEX.md after writing
                 the document. Batch callers can pass False and call
@@ -603,8 +616,7 @@ class Shelf:
                 f"{', '.join(SUPPORTED_INPUT_SUFFIXES)}"
             )
 
-        category_slug = slugify(category, max_len=80) or "uncategorized"
-        category_dir = self.root / "docs" / category_slug
+        category_dir = self._category_dir(category)
         category_dir.mkdir(parents=True, exist_ok=True)
 
         # An explicit slug (#75) decouples the on-disk filename from the display
@@ -613,9 +625,19 @@ class Shelf:
         # Cyrillic title can live at a latin, date-prefixed path. A None or blank
         # slug (or one that slugifies to nothing) falls back to the title-derived
         # stem, keeping today's behavior exactly.
-        doc_stem = slugify(slug, max_len=80) if slug is not None else ""
-        if not doc_stem:
-            doc_stem = slugify(title, max_len=80) or "document"
+        stem_source = slug if slug is not None and slugify(slug, max_len=80) else title
+        doc_stem = slugify(stem_source, max_len=80) or "document"
+        # A shelf built before #128 holds this document under the old slug
+        # (быстрыи-старт.md for "Быстрый старт"): update it there rather than
+        # add a second copy next to it. rename_document moves it to the new name.
+        legacy_stem = legacy_slugify(stem_source, max_len=80) or "document"
+        if (
+            legacy_stem != doc_stem
+            and not (category_dir / f"{doc_stem}.md").exists()
+            and (category_dir / f"{legacy_stem}.md").is_file()
+            and self._is_same_document(category_dir, f"{legacy_stem}.md", title)
+        ):
+            doc_stem = legacy_stem
         doc_path = category_dir / f"{doc_stem}.md"
 
         # Collision guard: if the target path is already held by a *different*
@@ -685,7 +707,11 @@ class Shelf:
         if split and should_split(cleaned, self.config.split_threshold_bytes):
             sections = split_by_h2(cleaned)
             if len(sections) >= 2:
-                section_paths = write_split_files(sections, split_dir)
+                # A chapter over the threshold is divided at its ### headings
+                # too (#129), so no section file is a whole oversized chapter.
+                section_paths = write_split_files(
+                    sections, split_dir, threshold_bytes=self.config.split_threshold_bytes
+                )
                 was_split = True
                 warnings.extend(lint_sections(sections))
         elif is_split_dir(split_dir) and not should_split(
@@ -875,8 +901,8 @@ class Shelf:
         Raises:
             FileNotFoundError: The category or document doesn't exist.
         """
-        category_slug = slugify(category, max_len=80) or "uncategorized"
-        category_dir = self.root / "docs" / category_slug
+        category_dir = self._category_dir(category)
+        category_slug = category_dir.name
         if not category_dir.is_dir():
             raise FileNotFoundError(
                 f"Category not found: {category_slug!r} (under {self.root / 'docs'})"
@@ -944,8 +970,8 @@ class Shelf:
                 "rename_document needs at least one of new_title / new_category / new_description"
             )
 
-        category_slug = slugify(category, max_len=80) or "uncategorized"
-        category_dir = self.root / "docs" / category_slug
+        category_dir = self._category_dir(category)
+        category_slug = category_dir.name
         if not category_dir.is_dir():
             raise FileNotFoundError(
                 f"Category not found: {category_slug!r} (under {self.root / 'docs'})"
@@ -963,12 +989,7 @@ class Shelf:
         description = new_description if new_description is not None else cur_desc
 
         # Resolve the target category dir + filename.
-        new_cat_slug = (
-            slugify(new_category, max_len=80) or "uncategorized"
-            if new_category is not None
-            else category_slug
-        )
-        new_cat_dir = self.root / "docs" / new_cat_slug
+        new_cat_dir = self._category_dir(new_category) if new_category is not None else category_dir
         new_stem = (
             (slugify(new_title, max_len=80) or "document")
             if new_title is not None
@@ -1023,6 +1044,22 @@ class Shelf:
             dry_run=dry_run,
         )
 
+    def _category_dir(self, category: str) -> Path:
+        """The directory documents of ``category`` live in: ``docs/<slug>``.
+
+        A shelf built before #128 named it by the old slug (``настроики`` for
+        "Настройки"). When only that directory exists, it is the category's —
+        adding to it, removing from it, finding it — so an upgrade does not
+        start a second directory for the same category. Renaming the
+        directory to the new slug moves the category over.
+        """
+        docs_root = self.root / "docs"
+        current = docs_root / (slugify(category, max_len=80) or "uncategorized")
+        if current.is_dir():
+            return current
+        legacy = docs_root / (legacy_slugify(category, max_len=80) or "uncategorized")
+        return legacy if legacy.is_dir() else current
+
     def _resolve_document(self, category_dir: Path, document: str) -> Path | None:
         """Find a document file by filename, slug, or (slugified) title.
 
@@ -1032,6 +1069,11 @@ class Shelf:
         no longer matches the ``doomed.md`` key in ``.meta.json``. Because only
         real files directly inside ``category_dir`` are eligible, a crafted
         ``"../../other.md"`` can never resolve to anything.
+
+        A shelf built before #128 holds "Быстрый старт" as
+        ``быстрыи-старт.md``. That name is tried last, and taken only when the
+        title recorded for it is the one asked for: in a category with "Все"
+        at ``все.md``, "Всё" finds nothing rather than the other document.
         """
         candidates = [document if document.endswith(".md") else f"{document}.md"]
         slug = slugify(document, max_len=80)
@@ -1039,13 +1081,23 @@ class Shelf:
             candidates.append(f"{slug}.md")
 
         existing = {p.name: p for p in category_dir.glob("*.md") if p.is_file()}
+        lower = {n.lower(): p for n, p in existing.items()}
+
+        def lookup(name: str) -> Path | None:
+            return existing.get(name) or lower.get(name.lower())
+
         for name in candidates:  # exact (case-sensitive) match wins
             if name in existing:
                 return existing[name]
-        lower = {n.lower(): p for n, p in existing.items()}
         for name in candidates:  # then case-insensitive
             hit = lower.get(name.lower())
             if hit is not None:
+                return hit
+        legacy = legacy_slugify(document, max_len=80)
+        hit = lookup(f"{legacy}.md") if legacy and legacy != slug else None
+        if hit is not None:
+            title = self._existing_title(category_dir, hit.name)
+            if title is not None and slugify(title, max_len=80) == slug:
                 return hit
         return None
 
@@ -1203,8 +1255,9 @@ class Shelf:
         git does not track, something other than a split at a document's
         split path, a stale ``INDEX.md``, duplicate titles within a
         category, and empty categories. With ``fix=True`` the *safe* subset is
-        applied — prune stale meta entries, delete orphaned split dirs, and
-        rebuild the index — and those findings are marked ``fixed``.
+        applied — prune stale meta entries, delete orphaned split dirs, write
+        out-of-sync splits again from their parent documents, and rebuild the
+        index — and those findings are marked ``fixed``.
         Everything else is report-only. Findings are returned sorted for stable
         diffing.
 
@@ -1374,26 +1427,40 @@ class Shelf:
             # split-out-of-sync: the sections the index lists differ from a
             # fresh split. A same-stem directory with no NNN-*.md sections is
             # not this document's split, so there is nothing to compare.
+            #
+            # The sections are a copy of the parent, so fix=True writes a fresh
+            # split from it — what re-adding the document does, without the
+            # source. This is how a shelf built before #128 (section names
+            # with и for й) takes the new names. Only a directory docshelf
+            # wrote is rewritten: one holding anything else is
+            # split-dir-conflict below, and stays as it is.
             for md in md_files:
-                sections = inspect_split_dir(category_dir / md.stem)[0]
+                split_dir = category_dir / md.stem
+                sections, problem = inspect_split_dir(split_dir)
                 if not sections:
                     continue
                 try:
                     text = md.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
-                expected = _expected_split_names(split_by_h2(text))
+                fresh = split_by_h2(text)
+                threshold = self.config.split_threshold_bytes
+                expected = _expected_split_names(fresh, threshold_bytes=threshold)
                 actual = [p.name for p in sections]
                 if expected != actual:
-                    findings.append(
-                        DoctorFinding(
-                            "split-out-of-sync",
-                            "warning",
-                            rel(md),
-                            "section files differ from a fresh split of the parent",
-                            "re-add the document to regenerate its sections",
-                        )
+                    f = DoctorFinding(
+                        "split-out-of-sync",
+                        "warning",
+                        rel(md),
+                        "section files differ from a fresh split of the parent",
+                        "run doctor with fix=True (or re-add the document) to "
+                        "write the sections again from the parent",
                     )
+                    if fix and problem is None:
+                        write_split_files(fresh, split_dir, threshold_bytes=threshold)
+                        f.fixed = True
+                        structural_fix = True
+                    findings.append(f)
 
             # split-dir-conflict (#118): the path a document's sections live at
             # holds something docshelf did not write — an images/ folder next

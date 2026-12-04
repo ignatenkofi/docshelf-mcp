@@ -35,6 +35,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it). The hints live on the `Shelf`, so every render and `doctor`'s
   `stale-index` check use the same wording. Without hints the output is
   byte-for-byte what it was.
+- **A chapter over `split_threshold_bytes` is divided at its `###`
+  headings** (#129). The split went by `## ` only, so a 453 KB chapter of a
+  big manual stayed one file however many subsections it had, and an agent
+  after one subsection read the chapter or grepped it by line ranges. A
+  section still over the threshold is now cut at its `### ` headings —
+  `#### ` when it has none, and a part still over the threshold once more
+  at `#### ` — outside code fences, as the H2 split is. The pieces sit next
+  to the other sections: `003-00-<chapter>.md` holds the chapter heading
+  and whatever precedes its first `### `, `003-01-…`, `003-02-…` the parts
+  (`003-05-00-…` for a part divided again); every number of a group has
+  the same width, so the names sort in document order. `SUBINDEX.md` and
+  an inline `INDEX.md` nest the parts under their chapter. A chapter under
+  the threshold, or one with no subheadings, stays one file; `write_split_files`
+  and `_expected_split_names` divide only when given `threshold_bytes`,
+  which `add_document`, `doctor` and `convert_pdf` pass.
+
+  **Shelves built before.** Re-adding a document with such a chapter
+  replaces its `NNN-chapter.md` with the pieces, so the set of section files
+  and their links change. Until then `doctor` reports the document as
+  `split-out-of-sync`, and `doctor(fix=True)` divides it from its parent
+  (see #128). `remove_document` and `rename_document` take every piece with
+  the split directory, as before.
 
 ### Changed
 - **`docshelf_doctor` is annotated `destructiveHint: true`.** `fix=true`
@@ -108,6 +130,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolves from `pyproject.toml`. `security.yml` says that the pipeline's
   SCA stage finds no lock file here and skips by construction, and that
   `dependency-audit` is where dependencies are audited.
+- **`init(default_categories=…)` creates the directories `add_document`
+  writes to** (#126). It made `docs/<name>/` and recorded `<name>` in
+  `category_order` as given, while `add_document` files a document under
+  the slug of its category: `"Zeta Docs"` gave an empty `docs/Zeta Docs/`
+  next to `docs/zeta-docs/`, two doctor findings per such category
+  (`colliding-category-dirs`, `empty-category`), and an `INDEX.md` in
+  alphabetical order, because the pinned order was looked up among the
+  directories by the given name. `init` now creates `docs/<slug>/` and
+  records the slug, and the index matches `category_order` to the
+  directories by slug, so a `.docshelf.json` written before still orders
+  the index. An empty twin directory left by an earlier `init` is not
+  removed; `doctor` still names it.
+- **The default `INDEX.md` intro says what the links are** (#127). It
+  promised "a Markdown file on GitHub (raw URL)" whatever the provider, so
+  a model reading a `provider: none` shelf from disk went looking for URLs
+  it does not have, and `gitlab` / `gitea` / `custom` shelves named the
+  wrong host. The default now follows `provider`: `github` keeps its
+  wording byte for byte (no `stale-index` on existing shelves), `gitlab`,
+  `gitea` and `custom` say "raw URL" without naming a host, `none` says the
+  links are paths relative to the index. `.docshelf.json` written by any
+  earlier version stores the GitHub text; it still counts as the default,
+  so a `none` shelf reports `stale-index` once and `rebuild_index` writes
+  the right intro. A `preamble` of your own is rendered as written, for
+  every provider.
+- **File names keep `й`, `ё`, `ї`, `ў`** (#128). `slugify` decomposed text
+  (NFKD) and dropped every combining mark, so `й` became `и`, `ё` `е`,
+  `ї` `і`, `ў` `у` — `быстрыи-старт.md`, `настроика-сети.md` — and headings
+  that differ only in those letters (`Все`, `Всё`) shared a slug. It now
+  drops only the marks over Latin letters (`Café` → `cafe`, every Latin
+  slug as before) and composes the rest back (NFC). Other scripts gain the
+  same way: a Greek `ά`, a Japanese `が` keep their marks, Hangul stays in
+  syllables.
+
+  **Shelves built before.** Names docshelf derives from text change where
+  that text holds such a letter: section files, a document file named
+  after its title, a category directory. What happens to such a shelf:
+  - `doctor` reports each split whose section names change as
+    `split-out-of-sync`; nothing else changes, and the index keeps working.
+    `doctor(fix=True)` now rewrites an out-of-sync split from its parent
+    document — the sections are a copy of it — so one run brings every
+    section to the new names. Edits made inside old section files are not
+    carried over.
+  - A document or category named by the old rule keeps its name. Given the
+    original title or category, `add_document`, `remove_document`,
+    `rename_document` and `list_documents` find it under the old name, so
+    re-adding a document updates it in place instead of adding a second
+    copy or a second category directory. A lookup by title takes the old
+    name only when the title recorded for it is the one asked for.
+  - To move a document to its new name, `rename_document` it to the same
+    title; to move a category, rename its directory (`git mv
+    docs/настроики docs/настройки`) and rebuild the index.
 
 ### Documentation
 - **`docs/USAGE.md` covers every tool and the flags it was missing**
