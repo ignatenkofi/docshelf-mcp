@@ -656,14 +656,21 @@ def list_documents(params: ListDocumentsInput) -> dict:
     # Match the filter against the *slugified* on-disk category, so the human
     # form ("Research Papers") finds the "research-papers" directory — and a
     # hand-created directory whose name isn't already a slug ("Mixed Case")
-    # is matched too (slug-to-slug), not just the generated ones.
-    from docshelf_mcp.core.slugify import slugify
+    # is matched too (slug-to-slug), not just the generated ones. With no
+    # such directory, the old slug finds one a shelf built before #128 named
+    # ("Настройки" → настроики), as add_document writes there.
+    from docshelf_mcp.core.slugify import legacy_slugify, slugify
 
     filter_slug = slugify(params.category, max_len=80) if params.category else None
+    wanted: set[str] | None = None
+    if filter_slug:
+        wanted = {filter_slug}
+        if not any(slugify(e.category, max_len=80) in wanted for e in entries):
+            wanted.add(legacy_slugify(params.category, max_len=80))
 
     grouped: dict[str, list[dict]] = {}
     for e in entries:
-        if filter_slug and slugify(e.category, max_len=80) != filter_slug:
+        if wanted is not None and slugify(e.category, max_len=80) not in wanted:
             continue
         url = cfg.url_for(e.relative_path)
         grouped.setdefault(e.category, []).append(

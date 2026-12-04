@@ -132,6 +132,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a `none` shelf reports `stale-index` once and `rebuild_index` writes
   the right intro. A `preamble` of your own is rendered as written, for
   every provider.
+- **File names keep `й`, `ё`, `ї`, `ў`** (#128). `slugify` decomposed text
+  (NFKD) and dropped every combining mark, so `й` became `и`, `ё` `е`,
+  `ї` `і`, `ў` `у` — `быстрыи-старт.md`, `настроика-сети.md` — and headings
+  that differ only in those letters (`Все`, `Всё`) shared a slug. It now
+  drops only the marks over Latin letters (`Café` → `cafe`, every Latin
+  slug as before) and composes the rest back (NFC). Other scripts gain the
+  same way: a Greek `ά`, a Japanese `が` keep their marks, Hangul stays in
+  syllables.
+
+  **Shelves built before.** Names docshelf derives from text change where
+  that text holds such a letter: section files, a document file named
+  after its title, a category directory. What happens to such a shelf:
+  - `doctor` reports each split whose section names change as
+    `split-out-of-sync`; nothing else changes, and the index keeps working.
+    `doctor(fix=True)` now rewrites an out-of-sync split from its parent
+    document — the sections are a copy of it — so one run brings every
+    section to the new names. Edits made inside old section files are not
+    carried over.
+  - A document or category named by the old rule keeps its name. Given the
+    original title or category, `add_document`, `remove_document`,
+    `rename_document` and `list_documents` find it under the old name, so
+    re-adding a document updates it in place instead of adding a second
+    copy or a second category directory. A lookup by title takes the old
+    name only when the title recorded for it is the one asked for.
+  - To move a document to its new name, `rename_document` it to the same
+    title; to move a category, rename its directory (`git mv
+    docs/настроики docs/настройки`) and rebuild the index.
 
 ### Documentation
 - **`docs/USAGE.md` covers every tool and the flags it was missing**

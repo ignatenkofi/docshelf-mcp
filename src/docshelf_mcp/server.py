@@ -366,9 +366,9 @@ def doctor(params: t.DoctorInput) -> str:
     Reports stale `.meta.json` entries, orphaned split directories, split
     sections out of sync with their parent, a stale `INDEX.md`, duplicate
     titles, and empty categories. Read-only by default; pass ``fix=true`` to
-    prune stale meta entries, delete orphaned split dirs, and rebuild the
-    index (other findings stay report-only). Findings are sorted for stable
-    diffing.
+    prune stale meta entries, delete orphaned split dirs, write out-of-sync
+    splits again from their parent document, and rebuild the index (other
+    findings stay report-only). Findings are sorted for stable diffing.
 
     ``fix=true`` deletes only directories shaped like a docshelf split
     (``NNN-*.md`` sections and ``SUBINDEX.md``). Any other directory without a

@@ -2232,3 +2232,151 @@ def test_colliding_category_dirs_skips_a_declared_sidecar(tmp_path: Path):
     (sidecar / "paper.pdf").write_bytes(b"%PDF-1.4 original")
 
     assert [f for f in shelf.doctor() if f.rule == "colliding-category-dirs"] == []
+
+
+# ---------------------------------------------------------------- #128 slugs
+
+
+def _russian_manual(path: Path) -> Path:
+    body = "Текст раздела для проверки. " * 600  # ~30 KB per chapter
+    path.write_text(
+        "# Руководство\n\n"
+        + "\n\n".join(
+            f"## {heading}\n\n{body}"
+            for heading in ("Быстрый старт", "Настройка сети", "Подготовка файла")
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_add_document_keeps_cyrillic_letters_in_file_names(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    plain = tmp_path / "plain.md"
+    plain.write_text("# Быстрый старт\n\nТекст.\n", encoding="utf-8")
+    result = shelf.add_document(plain, category="Ёлки", title="Быстрый старт", split=False)
+    assert result.document_path == shelf.root / "docs" / "ёлки" / "быстрый-старт.md"
+
+    split = shelf.add_document(
+        _russian_manual(tmp_path / "manual.md"), category="Ёлки", title="Руководство"
+    )
+    assert [p.name for p in split.section_paths] == [
+        "001-preamble.md",
+        "002-быстрый-старт.md",
+        "003-настройка-сети.md",
+        "004-подготовка-файла.md",
+    ]
+    assert shelf.doctor() == []
+
+
+def _shelf_built_before_128(tmp_path: Path) -> tuple[Shelf, Path]:
+    """A shelf as docshelf wrote it before #128: every name through the old slug."""
+    from docshelf_mcp.core import shelf as shelf_module
+    from docshelf_mcp.core import splitter
+    from docshelf_mcp.core.slugify import legacy_slugify
+
+    src = _russian_manual(tmp_path / "manual.md")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(shelf_module, "slugify", legacy_slugify)
+        mp.setattr(splitter, "slugify", legacy_slugify)
+        shelf = Shelf(tmp_path / "s").init(name="S")
+        shelf.add_document(src, category="Сетевые настройки", title="Быстрый старт")
+    old = shelf.root / "docs" / "сетевые-настроики" / "быстрыи-старт"
+    assert sorted(p.name for p in old.glob("*.md")) == [
+        "001-preamble.md",
+        "002-быстрыи-старт.md",
+        "003-настроика-сети.md",
+        "004-подготовка-фаила.md",
+        "SUBINDEX.md",
+    ]
+    return Shelf(shelf.root), src
+
+
+def test_shelf_built_before_128_is_reported_and_doctor_fix_renames_sections(tmp_path: Path):
+    shelf, _src = _shelf_built_before_128(tmp_path)
+    category = shelf.root / "docs" / "сетевые-настроики"
+
+    # What doctor says about such a shelf: its splits are out of sync with a
+    # fresh split, nothing else — the old names still render and resolve.
+    assert [(f.rule, f.path, f.fixed) for f in shelf.doctor()] == [
+        ("split-out-of-sync", "docs/сетевые-настроики/быстрыи-старт.md", False)
+    ]
+
+    # The new section files make INDEX.md stale; the same run rebuilds it.
+    fixed = shelf.doctor(fix=True)
+    assert [(f.rule, f.fixed) for f in fixed] == [
+        ("stale-index", True),
+        ("split-out-of-sync", True),
+    ]
+    assert sorted(p.name for p in (category / "быстрыи-старт").glob("*.md")) == [
+        "001-preamble.md",
+        "002-быстрый-старт.md",
+        "003-настройка-сети.md",
+        "004-подготовка-файла.md",
+        "SUBINDEX.md",
+    ]
+    index = (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+    assert "быстрыи-старт/002-быстрый-старт.md" in index
+    assert shelf.doctor() == []
+
+    # The document file is named by its title: rename_document to the same
+    # title moves it, and its sections, to the new name.
+    moved = shelf.rename_document(
+        category="Сетевые настройки", document="Быстрый старт", new_title="Быстрый старт"
+    )
+    assert moved.new_path == "docs/сетевые-настроики/быстрый-старт.md"
+    assert (category / "быстрый-старт" / "002-быстрый-старт.md").is_file()
+    assert not (category / "быстрыи-старт").exists()
+    assert shelf.doctor() == []
+
+    # A category directory is renamed as a directory.
+    category.rename(shelf.root / "docs" / "сетевые-настройки")
+    shelf.rebuild_index()
+    assert shelf.doctor() == []
+    assert (
+        shelf.remove_document(
+            category="Сетевые настройки", document="Быстрый старт", dry_run=True
+        ).removed_paths[0]
+        == shelf.root / "docs" / "сетевые-настройки" / "быстрый-старт.md"
+    )
+
+
+def test_shelf_built_before_128_is_updated_in_place_not_forked(tmp_path: Path):
+    # Re-adding a document, removing it, listing its category: given the
+    # original title and category, docshelf finds the names the old slug made
+    # instead of starting a second directory and a second copy.
+    from docshelf_mcp import tools as t
+
+    shelf, src = _shelf_built_before_128(tmp_path)
+    category = shelf.root / "docs" / "сетевые-настроики"
+
+    listed = t.list_documents(
+        t.ListDocumentsInput(shelf_path=str(shelf.root), category="Сетевые настройки")
+    )
+    assert listed["total_documents"] == 1
+
+    readd = shelf.add_document(src, category="Сетевые настройки", title="Быстрый старт")
+    assert readd.document_path == category / "быстрыи-старт.md"
+    assert readd.overwritten
+    assert [p.name for p in readd.section_paths][1] == "002-быстрый-старт.md"
+    assert sorted(p.name for p in (shelf.root / "docs").iterdir()) == ["сетевые-настроики"]
+    assert sorted(p.name for p in category.glob("*.md")) == ["быстрыи-старт.md"]
+    assert shelf.doctor() == []
+
+    removed = shelf.remove_document(category="Сетевые настройки", document="Быстрый старт")
+    assert removed.removed_paths == [category / "быстрыи-старт.md", category / "быстрыи-старт"]
+
+
+def test_old_slug_lookup_never_takes_another_documents_file(tmp_path: Path):
+    # "Всё" folds to "все" under the old rule; a document titled "Все" at
+    # все.md is a different document and must not answer for it.
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    src = tmp_path / "all.md"
+    src.write_text("# Все\n\nТекст.\n", encoding="utf-8")
+    shelf.add_document(src, category="docs", title="Все", split=False)
+
+    with pytest.raises(FileNotFoundError):
+        shelf.remove_document(category="docs", document="Всё")
+    added = shelf.add_document(src, category="docs", title="Всё", split=False)
+    assert added.document_path.name == "всё.md"
+    assert not added.overwritten

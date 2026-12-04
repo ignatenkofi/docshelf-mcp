@@ -308,7 +308,7 @@ No. Set `provider` in `.docshelf.json` (or at `init_shelf`): `github` (default),
 No. PDFs are converted on `add_document` and the source is left in place. The shelf only writes inside its own directory.
 
 **What about non-English documents?**
-Slugify is Unicode-aware (NFKD-normalized, with `\w` under `re.UNICODE`). Cyrillic / CJK titles slug down to ASCII-ish forms; the body Markdown is preserved as-is.
+Yes. File names keep the letters of the title's own alphabet: `Быстрый старт` becomes `быстрый-старт.md`, and only marks over Latin letters are dropped (`Café` → `cafe`). The body Markdown is preserved as-is. Pass `slug` to `add_document` for a Latin file name under a non-Latin title.
 
 **Can I use it without MCP?**
 Yes — `from docshelf_mcp import Shelf` and use the class directly. See [`docs/USAGE.md`](docs/USAGE.md).
