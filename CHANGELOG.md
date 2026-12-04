@@ -35,6 +35,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it). The hints live on the `Shelf`, so every render and `doctor`'s
   `stale-index` check use the same wording. Without hints the output is
   byte-for-byte what it was.
+- **A chapter over `split_threshold_bytes` is divided at its `###`
+  headings** (#129). The split went by `## ` only, so a 453 KB chapter of a
+  big manual stayed one file however many subsections it had, and an agent
+  after one subsection read the chapter or grepped it by line ranges. A
+  section still over the threshold is now cut at its `### ` headings —
+  `#### ` when it has none, and a part still over the threshold once more
+  at `#### ` — outside code fences, as the H2 split is. The pieces sit next
+  to the other sections: `003-00-<chapter>.md` holds the chapter heading
+  and whatever precedes its first `### `, `003-01-…`, `003-02-…` the parts
+  (`003-05-00-…` for a part divided again); every number of a group has
+  the same width, so the names sort in document order. `SUBINDEX.md` and
+  an inline `INDEX.md` nest the parts under their chapter. A chapter under
+  the threshold, or one with no subheadings, stays one file; `write_split_files`
+  and `_expected_split_names` divide only when given `threshold_bytes`,
+  which `add_document`, `doctor` and `convert_pdf` pass.
+
+  **Shelves built before.** Re-adding a document with such a chapter
+  replaces its `NNN-chapter.md` with the pieces, so the set of section files
+  and their links change. Until then `doctor` reports the document as
+  `split-out-of-sync`, and `doctor(fix=True)` divides it from its parent
+  (see #128). `remove_document` and `rename_document` take every piece with
+  the split directory, as before.
 
 ### Changed
 - **`docshelf_doctor` is annotated `destructiveHint: true`.** `fix=true`

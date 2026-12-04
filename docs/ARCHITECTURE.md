@@ -38,7 +38,7 @@
 |---|---|
 | `core.slugify` | Unicode-safe filename slug. Pure function. |
 | `core.converter` | PDF → Markdown via pymupdf4llm (`fast`) or marker-pdf (`high`). Both engines are extras (`pdf`, `high-quality`) and imported lazily. |
-| `core.splitter` | Cleanup heuristics + H2-based section split. Decides whether to split based on byte size + H2 count. |
+| `core.splitter` | Cleanup heuristics + H2-based section split. Decides whether to split based on byte size + H2 count; divides a chapter still over the threshold at its H3 (then H4) headings into `NNN-MM-slug.md` pieces (`plan_split`). |
 | `core.indexer` | Walks the on-disk shelf, builds `INDEX.md`. Renders raw GitHub URLs when a remote is configured. |
 | `core.shelf` | High-level facade (`Shelf` class). Coordinates the four modules above and persists shelf metadata. |
 | `tools` | Pydantic input models + thin wrappers around `Shelf`. Returns plain dicts. |
@@ -58,6 +58,8 @@ If you need deeper hierarchy, you can always introduce sub-shelves and link them
 ### Why split on H2 (not H1 or H3)?
 
 In practice, the H1 of a converted PDF is "the document title" — there's exactly one, and splitting on it is pointless. H3 yields tiny fragments (every sub-section becomes a file). H2 maps to "chapter" in 90% of technical documents and gives natural ~5–50 KB chunks.
+
+Large manuals break that last claim: chapters of 189–453 KB, four to nine times the threshold. So H2 stays the first cut, and only a chapter still over the threshold is cut again at H3 (then H4) — the fragments H3 would make of a normal chapter never appear. The pieces are flat files in the document's split directory, `003-00-…` (the chapter heading and intro), `003-01-…` and so on, not a subdirectory per chapter: a split directory stays a flat set of `NNN-*.md` files, the shape every safety check (`inspect_split_dir`, the only line docshelf deletes up to), `remove_document`, `rename_document`, search and the git check already handle, and a docshelf from before reads such a split as ordinary sections instead of a foreign directory it must refuse. The nesting lives in the names: files that share a leading number are the pieces of one section, which only a divided section's files do.
 
 ### Why generate `INDEX.md` from disk every time?
 

@@ -577,7 +577,10 @@ class Shelf:
                 title-derived filename (the default behavior).
             description: Short description (one sentence). Empty by default.
             split: If True (default) and the document is large enough, split it
-                by H2 into a sibling subdirectory.
+                by H2 into a sibling subdirectory; a chapter still larger than
+                ``split_threshold_bytes`` is divided at its ``###`` (then
+                ``####``) headings into ``NNN-MM-slug.md`` files beside the
+                others (:func:`~docshelf_mcp.core.splitter.plan_split`).
             quality: PDF conversion quality preset (``"fast"`` or ``"high"``).
             rebuild_index: If True (default), regenerate INDEX.md after writing
                 the document. Batch callers can pass False and call
@@ -704,7 +707,11 @@ class Shelf:
         if split and should_split(cleaned, self.config.split_threshold_bytes):
             sections = split_by_h2(cleaned)
             if len(sections) >= 2:
-                section_paths = write_split_files(sections, split_dir)
+                # A chapter over the threshold is divided at its ### headings
+                # too (#129), so no section file is a whole oversized chapter.
+                section_paths = write_split_files(
+                    sections, split_dir, threshold_bytes=self.config.split_threshold_bytes
+                )
                 was_split = True
                 warnings.extend(lint_sections(sections))
         elif is_split_dir(split_dir) and not should_split(
@@ -1437,7 +1444,8 @@ class Shelf:
                 except OSError:
                     continue
                 fresh = split_by_h2(text)
-                expected = _expected_split_names(fresh)
+                threshold = self.config.split_threshold_bytes
+                expected = _expected_split_names(fresh, threshold_bytes=threshold)
                 actual = [p.name for p in sections]
                 if expected != actual:
                     f = DoctorFinding(
@@ -1449,7 +1457,7 @@ class Shelf:
                         "write the sections again from the parent",
                     )
                     if fix and problem is None:
-                        write_split_files(fresh, split_dir)
+                        write_split_files(fresh, split_dir, threshold_bytes=threshold)
                         f.fixed = True
                         structural_fix = True
                     findings.append(f)

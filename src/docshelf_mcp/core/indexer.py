@@ -415,14 +415,83 @@ def _pretty_section(section_relpath: str) -> str:
     than title-cased, so ``str.capitalize`` doesn't mangle it into ``Ii`` /
     ``Vii`` / ``Xiv`` (#54).
     """
-    stem = Path(section_relpath).stem
-    stem = re.sub(r"^\d+-", "", stem)
+    return _pretty_label(re.sub(r"^\d+-", "", Path(section_relpath).stem))
+
+
+def _pretty_label(stem: str) -> str:
+    """A section's label from its file stem, numbers already taken off."""
     text = stem.replace("-", " ").replace("_", " ").strip()
     if not text:
         return stem
     if re.fullmatch(r"[ivxlcdm]+", text, re.IGNORECASE):
         return text.upper()
     return text.capitalize()
+
+
+_NUMBERED = re.compile(r"^(\d+)-(.*)$")
+
+
+@dataclass
+class _SectionNode:
+    """One line of a section list, with the lines nested under it."""
+
+    #: The leading number the node was grouped by.
+    number: str
+    #: The file this line links to; None for a group with no head piece,
+    #: whose children are listed at its own depth.
+    path: str | None
+    label: str
+    children: list[_SectionNode] = field(default_factory=list)
+
+
+def _section_tree(section_paths: list[str]) -> list[_SectionNode]:
+    """Section files as a tree: ``003-00-big.md`` heads its ``003-MM-…`` pieces.
+
+    Files sharing a leading number are one divided section (#129) — every
+    section's number is its own, so only the pieces of one share it. The
+    piece numbered 0 is the line the others nest under; deeper groups nest
+    the same way. A flat split is a list of leaves, labelled as always.
+    """
+    return _group_sections([(p, Path(p).stem) for p in section_paths])
+
+
+def _group_sections(items: list[tuple[str, str]]) -> list[_SectionNode]:
+    buckets: dict[str, list[tuple[str, str]]] = {}
+    for path, stem in items:
+        m = _NUMBERED.match(stem)
+        if m is None:  # nothing left to group by: a leaf of its own
+            buckets[f"\0{path}"] = [(path, stem)]
+            continue
+        buckets.setdefault(m.group(1), []).append((path, m.group(2)))
+    nodes: list[_SectionNode] = []
+    for number, members in buckets.items():
+        if number.startswith("\0"):
+            path, stem = members[0]
+            nodes.append(_SectionNode("", path, _pretty_label(stem)))
+        elif len(members) == 1 or not all(_NUMBERED.match(stem) for _p, stem in members):
+            # One file, or files sharing a number that docshelf did not
+            # write as pieces (a hand-made 003-notes.md): plain leaves.
+            nodes.extend(_SectionNode(number, path, _pretty_label(stem)) for path, stem in members)
+        else:
+            children = _group_sections(members)
+            if children and children[0].path is not None and not children[0].number.strip("0"):
+                head = children.pop(0)
+                nodes.append(_SectionNode(number, head.path, head.label, head.children + children))
+            else:
+                nodes.append(_SectionNode(number, None, "", children))
+    return nodes
+
+
+def _section_lines(nodes: list[_SectionNode], render, depth: int = 0) -> list[str]:
+    """``- …`` lines for ``nodes``, two spaces of indent per level."""
+    lines: list[str] = []
+    for node in nodes:
+        if node.path is None:
+            lines.extend(_section_lines(node.children, render, depth))
+            continue
+        lines.append("  " * depth + render(node))
+        lines.extend(_section_lines(node.children, render, depth + 1))
+    return lines
 
 
 def _subindex_relpath(entry: DocumentEntry) -> str:
@@ -477,12 +546,14 @@ def build_subindex(
     )
     lines.append("")
 
-    for sect in entry.section_paths:
-        label = _pretty_section(sect)
-        target = link_target(sect, Path(sect).name)
-        size = sizes.get(sect)
+    def section_line(node: _SectionNode) -> str:
+        target = link_target(node.path, Path(node.path).name)
+        size = sizes.get(node.path)
         suffix = f" (~{size // 1024} KB)" if size is not None else ""
-        lines.append(f"- [{label}]({target}){suffix}")
+        return f"- [{node.label}]({target}){suffix}"
+
+    # A divided chapter's pieces are nested under its head (#129).
+    lines.extend(_section_lines(_section_tree(entry.section_paths), section_line))
     lines.append("")
 
     lines.extend(_footer(" — ", hints.subindex_footer))
@@ -680,13 +751,14 @@ def _render_entry(
         )
         lines.append("")
     else:
-        for sect in entry.section_paths:
-            sect_label = _pretty_section(sect)
-            sect_url = resolver(sect)
+
+        def section_line(node: _SectionNode) -> str:
+            sect_url = resolver(node.path)
             if sect_url:
-                lines.append(f"- [{sect_label}]({sect_url})")
-            else:
-                lines.append(f"- {sect_label} (`{sect}`)")
+                return f"- [{node.label}]({sect_url})"
+            return f"- {node.label} (`{node.path}`)"
+
+        lines.extend(_section_lines(_section_tree(entry.section_paths), section_line))
         lines.append("")
         lines.append(f"  *(sections: {len(entry.section_paths)})*")
         lines.append("")

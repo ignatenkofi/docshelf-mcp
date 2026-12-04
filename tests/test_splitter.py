@@ -11,6 +11,7 @@ from docshelf_mcp.core.splitter import (
     inspect_split_dir,
     is_split_dir,
     lint_sections,
+    plan_split,
     should_split,
     split_by_h2,
     write_split_files,
@@ -488,3 +489,107 @@ def test_lint_skips_preamble_and_aligns_index():
     assert len(w) == 1
     # Index 3 -> matches the NNN=003 the writer would assign.
     assert w[0].index == 3 and w[0].rule == "unit-fragment"
+
+
+# ------------------------------------------------- dividing big sections (#129)
+
+PARA = "Lorem ipsum dolor sit amet. " * 120  # ~3.4 KB
+
+
+def _chapter(title: str, parts: int, *, level: int = 3, intro: str = "Intro.") -> str:
+    hashes = "#" * level
+    return f"## {title}\n\n{intro}\n\n" + "".join(
+        f"{hashes} Part {i}\n\n{PARA}\n\n" for i in range(1, parts + 1)
+    )
+
+
+def _names(text: str, threshold: int | None = 10_000) -> list[str]:
+    return [name for name, _t, _b in plan_split(split_by_h2(text), threshold_bytes=threshold)]
+
+
+def test_a_section_over_the_threshold_is_divided_at_its_h3_headings():
+    text = "# Manual\n\n## Small\n\nIntro.\n\n" + _chapter("Big", 20)
+    names = _names(text)
+    assert names[:3] == ["001-preamble.md", "002-small.md", "003-00-big.md"]
+    assert names[3:] == [f"003-{i:02d}-part-{i}.md" for i in range(1, 21)]
+    assert names == sorted(names)
+
+
+def test_pieces_hold_the_whole_section_each_under_the_threshold():
+    text = "# Manual\n\n" + _chapter("Big", 20)
+    plan = plan_split(split_by_h2(text), threshold_bytes=10_000)
+    pieces = [(n, b) for n, _t, b in plan if n.startswith("002-")]
+    assert all(len(b.encode()) < 10_000 for _n, b in pieces)
+    assert pieces[0][1].startswith("## Big\n\nIntro.")
+    assert [b.splitlines()[0] for _n, b in pieces[1:]] == [f"### Part {i}" for i in range(1, 21)]
+    joined = "".join(b for _n, b in pieces)
+    assert joined.count(PARA.strip()) == 20
+
+
+@pytest.mark.parametrize(
+    "chapter",
+    [
+        _chapter("Small", 2),  # ~7 KB: under the threshold
+        "## Flat\n\n" + PARA * 5,  # over it, nothing to cut at
+    ],
+)
+def test_a_small_section_or_one_without_subheadings_stays_one_file(chapter: str):
+    text = "# M\n\n" + chapter + "\n\n## Other\n\nText.\n"
+    assert len(_names(text)) == 3
+    assert _names(text) == _names(text, threshold=None)
+
+
+def test_h3_inside_a_code_fence_is_not_a_boundary():
+    fenced = "```\n" + "".join(f"### not a heading {i}\n{PARA}\n" for i in range(5)) + "```\n"
+    text = "# M\n\n## Code\n\n" + fenced + "\n### Real\n\n" + PARA + "\n\n## End\n\nx\n"
+    plan = plan_split(split_by_h2(text), threshold_bytes=10_000)
+    assert [n for n, _t, _b in plan] == [
+        "001-preamble.md",
+        "002-00-code.md",
+        "002-01-real.md",
+        "003-end.md",
+    ]
+    head = plan[1][2]
+    assert head.count("### not a heading") == 5 and head.rstrip().endswith("```")
+
+
+def test_h4_divides_a_piece_still_over_the_threshold_and_a_section_without_h3():
+    big_part = "### Huge\n\nLead.\n\n" + "".join(f"#### Sub {i}\n\n{PARA}\n\n" for i in range(4))
+    text = "# M\n\n## A\n\nIntro.\n\n### Tiny\n\nx\n\n" + big_part
+    text += "\n\n" + _chapter("B", 4, level=4)
+    names = _names(text)
+    assert names == [
+        "001-preamble.md",
+        "002-00-a.md",
+        "002-01-tiny.md",
+        "002-02-00-huge.md",
+        "002-02-01-sub-0.md",
+        "002-02-02-sub-1.md",
+        "002-02-03-sub-2.md",
+        "002-02-04-sub-3.md",
+        "003-00-b.md",
+        "003-01-part-1.md",
+        "003-02-part-2.md",
+        "003-03-part-3.md",
+        "003-04-part-4.md",
+    ]
+
+
+def test_a_group_of_more_than_99_pieces_keeps_document_order():
+    short = "Short part text. " * 10
+    chapter = "## Long\n\n" + "".join(f"### P{i}\n\n{short}\n\n" for i in range(1, 121))
+    names = _names("# M\n\n" + chapter)
+    assert names[1] == "002-000-long.md" and names[-1] == "002-120-p120.md"
+    assert names == sorted(names)
+
+
+def test_write_split_files_and_expected_names_agree_on_divided_sections(tmp_path: Path):
+    from docshelf_mcp.core.splitter import _expected_split_names
+
+    sections = split_by_h2("# Manual\n\n## Small\n\nIntro.\n\n" + _chapter("Big", 6))
+    written = write_split_files(sections, tmp_path / "out", threshold_bytes=10_000)
+    assert [p.name for p in written] == sorted(p.name for p in (tmp_path / "out").iterdir())
+    assert _expected_split_names(sections, threshold_bytes=10_000) == [p.name for p in written]
+    assert is_split_dir(tmp_path / "out")
+    # Without a threshold nothing is divided: the split as before #129.
+    assert _expected_split_names(sections) == ["001-preamble.md", "002-small.md", "003-big.md"]

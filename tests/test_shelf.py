@@ -2380,3 +2380,125 @@ def test_old_slug_lookup_never_takes_another_documents_file(tmp_path: Path):
     added = shelf.add_document(src, category="docs", title="Всё", split=False)
     assert added.document_path.name == "всё.md"
     assert not added.overwritten
+
+
+# ------------------------------------------- dividing big chapters (#129)
+
+
+def _manual(path: Path, parts: int = 20) -> Path:
+    # The issue's document: a 67 KB chapter "Big" of 20 ### parts.
+    path.write_text(
+        "# Manual\n\n## Small\n\nIntro.\n\n## Big\n\n"
+        + "".join(
+            f"### Part {i}\n\n" + ("Lorem ipsum dolor sit amet. " * 120) + "\n\n"
+            for i in range(1, parts + 1)
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_chapter_over_the_threshold_is_divided_into_its_h3_parts(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(remote="o/r")
+    result = shelf.add_document(_manual(tmp_path / "m.md"), category="guides", title="Manual")
+    split_dir = shelf.root / "docs" / "guides" / "manual"
+    threshold = shelf.config.split_threshold_bytes
+
+    names = [p.name for p in result.section_paths]
+    assert names[:3] == ["001-preamble.md", "002-small.md", "003-00-big.md"]
+    parts = names[3:]
+    assert parts == [f"003-{i:02d}-part-{i}.md" for i in range(1, 21)]
+    assert all((split_dir / n).stat().st_size < threshold for n in names)
+    assert not (split_dir / "003-big.md").exists()
+
+    subindex = (split_dir / "SUBINDEX.md").read_text(encoding="utf-8")
+    assert "- [Big](003-00-big.md)" in subindex
+    for i, name in enumerate(parts, start=1):
+        assert f"  - [Part {i}]({name})" in subindex
+    assert shelf.doctor() == []
+
+
+def test_inline_index_nests_the_parts_under_their_chapter(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(provider="none")
+    # Three ~3.4 KB parts make no 50 KB chapter: lower the bar instead.
+    shelf.config.index_style = "inline"
+    shelf.config.split_threshold_bytes = 4096
+    shelf.save_config()
+    shelf.add_document(_manual(tmp_path / "m.md", parts=3), category="guides", title="Manual")
+
+    index = (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+    base = "docs/guides/manual"
+    assert (
+        f"- [Big]({base}/003-00-big.md)\n"
+        f"  - [Part 1]({base}/003-01-part-1.md)\n"
+        f"  - [Part 2]({base}/003-02-part-2.md)\n"
+        f"  - [Part 3]({base}/003-03-part-3.md)\n"
+    ) in index
+    assert shelf.doctor() == []
+
+
+def test_chapters_under_the_threshold_are_not_divided(tmp_path: Path):
+    # The other split tests' documents: five ~14 KB chapters, none over 50 KB.
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    result = shelf.add_document(_big_markdown(tmp_path / "big.md"), category="big", title="Doc")
+    assert [p.name for p in result.section_paths] == [
+        "001-preamble.md",
+        *(f"{i + 2:03d}-section-{i}.md" for i in range(5)),
+    ]
+
+
+def test_remove_and_rename_carry_every_part_of_a_divided_chapter(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    shelf.add_document(_manual(tmp_path / "m.md"), category="guides", title="Manual")
+    guides = shelf.root / "docs" / "guides"
+
+    renamed = shelf.rename_document(
+        category="guides", document="Manual", new_title="Handbook", new_category="books"
+    )
+    assert renamed.moved and renamed.was_split
+    moved = shelf.root / "docs" / "books" / "handbook"
+    assert len(list(moved.glob("003-*.md"))) == 21
+    assert not (guides / "manual").exists()
+    assert [(f.rule, f.path) for f in shelf.doctor()] == [("empty-category", "docs/guides")]
+
+    removed = shelf.remove_document(category="books", document="Handbook")
+    assert removed.was_split
+    assert not moved.exists() and not (moved.parent / "handbook.md").exists()
+    assert "Part 1" not in (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+
+
+def test_search_returns_a_part_not_the_whole_chapter(tmp_path: Path):
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    src = _manual(tmp_path / "m.md")
+    src.write_text(
+        src.read_text(encoding="utf-8").replace("### Part 7\n\n", "### Part 7\n\nzebrafinch\n\n"),
+        encoding="utf-8",
+    )
+    shelf.add_document(src, category="guides", title="Manual")
+    hits = shelf.search("zebrafinch")
+    assert [h["relative_path"] for h in hits] == ["docs/guides/manual/003-07-part-7.md"]
+
+
+def test_split_written_before_129_is_reported_and_doctor_fix_divides_it(tmp_path: Path):
+    # A shelf built before #129 holds the big chapter as one 003-big.md. It
+    # is out of sync with a fresh split now; doctor(fix=True) divides it.
+    from docshelf_mcp.core.splitter import split_by_h2, write_split_files
+
+    shelf = Shelf(tmp_path / "s").init(name="S")
+    shelf.add_document(_manual(tmp_path / "m.md"), category="guides", title="Manual")
+    split_dir = shelf.root / "docs" / "guides" / "manual"
+    parent = (shelf.root / "docs" / "guides" / "manual.md").read_text(encoding="utf-8")
+    write_split_files(split_by_h2(parent), split_dir)  # what add_document wrote before
+    shelf.rebuild_index()
+    assert sorted(p.name for p in split_dir.glob("0*.md")) == [
+        "001-preamble.md",
+        "002-small.md",
+        "003-big.md",
+    ]
+
+    assert [(f.rule, f.path) for f in shelf.doctor()] == [
+        ("split-out-of-sync", "docs/guides/manual.md")
+    ]
+    shelf.doctor(fix=True)
+    assert len(list(split_dir.glob("003-*.md"))) == 21
+    assert shelf.doctor() == []

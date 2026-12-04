@@ -228,7 +228,9 @@ my-shelf/
     │       ├── SUBINDEX.md            (per-document navigation page)
     │       ├── 001-overview.md
     │       ├── 002-bridging.md
-    │       └── 003-firewall.md
+    │       ├── 003-00-firewall.md     (a chapter over the threshold: its intro…)
+    │       ├── 003-01-filter-rules.md (…and its ### parts)
+    │       └── 003-02-nat.md
     └── switches/
         └── cudy-gs1010pe.md
 ```
@@ -248,10 +250,17 @@ The splitter:
 
 - Cleans PDF-extraction noise (collapses runaway blank lines, demotes CLI dumps mistaken for H1s).
 - Slices on H2 boundaries.
+- Divides a chapter that is still over the threshold at its `### ` headings
+  (`#### ` when it has none, and a part still too big one level further),
+  ignoring headings inside code blocks. The pieces stay next to the other
+  sections: `003-00-<chapter>.md` holds the chapter heading and its intro,
+  `003-01-…`, `003-02-…` the parts. A chapter under the threshold, or one
+  with no such headings, stays one file.
 - Names files `NNN-<slug>.md` so they sort naturally and survive title changes.
 - Wipes the previous split directory before regenerating — fully idempotent.
 - Writes a `SUBINDEX.md` navigation page into the split directory (title,
-  description, per-section links) — regenerated on every `rebuild_index`.
+  description, per-section links, a divided chapter's parts nested under
+  it) — regenerated on every `rebuild_index`.
 
 In `INDEX.md`, split documents with up to 10 sections list every section
 inline; bigger splits get a single link to their `SUBINDEX.md` so the index

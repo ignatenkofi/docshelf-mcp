@@ -21,6 +21,7 @@ from docshelf_mcp.config import default_shelf_root
 from docshelf_mcp.core.converter import SUPPORTED_INPUT_GLOBS, Quality, pdf_to_markdown
 from docshelf_mcp.core.shelf import SHELF_METADATA_FILENAME, Shelf
 from docshelf_mcp.core.splitter import (
+    DEFAULT_SPLIT_THRESHOLD_BYTES,
     SplitDirConflictError,
     clean_markdown,
     is_split_dir,
@@ -726,7 +727,11 @@ def convert_pdf(params: ConvertPdfInput) -> dict:
 
     section_paths: list[Path] = []
     if sections:
-        section_paths = write_split_files(sections, split_dir)
+        # The same files add_document writes: an oversized chapter is
+        # divided at its ### headings too (#129).
+        section_paths = write_split_files(
+            sections, split_dir, threshold_bytes=DEFAULT_SPLIT_THRESHOLD_BYTES
+        )
 
     return {
         "status": "ok",
