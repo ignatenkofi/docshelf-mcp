@@ -32,14 +32,18 @@ updates:
     # answer it.
     ignore:
       # marker-pdf is the opposite case. #92 widened the ceiling to `<3` on a
-      # green run that never imported marker — CI does not install the
-      # `high-quality` extra — and was reverted. 2.x then got a deliberate
-      # port with a real run (#132): the extra is now `>=2.2.1,<3`, and
-      # tests/test_converter.py's `marker` tests convert a PDF wherever the
-      # extra is installed. Minor/patch bumps still arrive as PRs, and CI
-      # still does not run those tests, so a green check on one says nothing
-      # about conversion; run them with the extra installed before merging.
-      # The next major (3.x) waits for the same port, hence this ignore.
+      # green run that never imported marker — CI did not install the
+      # `high-quality` extra then — and was reverted. 2.x then got a
+      # deliberate port with a real run (#132): the extra is now
+      # `>=2.2.1,<3`, and tests/test_converter.py's `marker` tests convert a
+      # PDF wherever the extra is installed; .github/workflows/marker.yml runs
+      # them in CI with the extra installed. A 2.x release fits inside `<3`,
+      # and dependabot here only ever widens a ceiling (#82, #92, #123, #125;
+      # pymupdf4llm 1.28.2 landed inside `<1.29` with no PR), so a new 2.x
+      # reaches fresh installs without a PR. marker.yml's weekly run resolves
+      # it and converts with it; its PR trigger covers a hand edit of the pin.
+      # The next major (3.x) is the one PR dependabot would open, and it
+      # waits for the same port, hence this ignore.
       #
       # The port also cleared the extra's known advisories (#112): 2.2.1 with
       # surya-ocr 0.24 resolves pillow 13 and installs no transformers, so

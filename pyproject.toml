@@ -85,11 +85,14 @@ pdf = [
 # ~2 GB.
 #
 # Ceiling by major, as before: #92 widened `<2` to `<3` and merged green, and
-# green proved nothing, because CI never installs this extra. The 2.x port got
-# a real conversion instead — tests/test_converter.py's `marker` tests, run
-# with the extra installed (they skip without it). The next major gets the
-# same: a port and that run, not a widened range. dependabot.yml ignores
-# marker-pdf's semver-major updates for that reason.
+# green proved nothing, because CI did not install this extra then. The 2.x
+# port got a real conversion instead — tests/test_converter.py's `marker`
+# tests, run with the extra installed (they skip without it). CI runs them
+# now, in .github/workflows/marker.yml: on every PR that changes this file or
+# the converter, weekly (a new 2.x fits this range and arrives with no PR, see
+# dependabot.yml) and on demand. The next major gets a port and that run, not
+# a widened range. dependabot.yml ignores marker-pdf's semver-major updates
+# for that reason.
 high-quality = [
     "marker-pdf>=2.2.1,<3",
 ]

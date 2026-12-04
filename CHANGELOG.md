@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same terms; a port to marker-pdf 2.2.1 or later (surya-ocr 0.24,
   `pillow<14`) clears the pillow ids too. That port landed before the
   review-by date (#132, under Changed): the list now accepts nothing.
+- **CI runs the real marker-pdf conversion** (`marker` workflow, #134). The
+  `ci.yml` matrix does not install the `high-quality` extra, so
+  `tests/test_converter.py`'s `marker` tests skipped there and the 2.x port
+  (#132) was verified by hand. `.github/workflows/marker.yml` installs
+  `.[dev,high-quality]` on Ubuntu / Python 3.12, fails if `marker` or
+  `pymupdf` does not import (a skip would read green), names the
+  marker-pdf and surya-ocr it got, and runs `pytest -m marker`. It runs on
+  PRs that change `pyproject.toml`, the converter, its test file or the
+  workflow; weekly, because a new marker-pdf 2.x fits `<3` and dependabot
+  opens no PR for a release inside a range; and on demand. Hugging Face's
+  xet transfer is off (`HF_HUB_DISABLE_XET`): during the port a first
+  download through it stalled at 0 bytes for 10 minutes. The models and font
+  are cached per marker-pdf and surya-ocr version.
 - **Python 3.14 is tested and declared** (#121): a `3.14` row in the
   `ci.yml` matrix and the `Programming Language :: Python :: 3.14`
   classifier. On 3.14 `Path.is_dir` answers a permission error with `False`
@@ -88,8 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The import-error messages name 2.x and the `>=2.2.1,<3` pin, and
   `tests/test_converter.py` converts a PDF with a text layer and a scanned
-  one through marker wherever the extra is installed (`-m marker`; CI does
-  not install it, so they skip there). The pip-audit gate no longer needs a
+  one through marker wherever the extra is installed (`-m marker`; they skip
+  without it, and the `marker` workflow, under Added, runs them in CI). The
+  pip-audit gate no longer needs a
   review-by date for an empty list, and no longer fails over one once the
   date passes.
 - **`docshelf_doctor` is annotated `destructiveHint: true`.** `fix=true`
