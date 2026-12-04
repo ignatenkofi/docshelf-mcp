@@ -6,8 +6,9 @@ Two engines:
   Pure-Python, no GPU, ~1 second per 100 pages. Good enough for most
   technical manuals. **Default.** Optional — the ``pdf`` extra (#93).
 * ``"high"`` — `marker-pdf <https://pypi.org/project/marker-pdf/>`__.
-  Higher fidelity (tables, equations), but heavy (PyTorch). Optional —
-  only imported if requested.
+  Higher fidelity (tables, equations, OCR of scanned pages), but heavier:
+  ONNX Runtime, OpenCV and SciPy, plus OCR models downloaded on first use.
+  Optional — the ``high-quality`` extra, only imported if requested.
 
 Both code paths are deferred imports: importing ``docshelf_mcp`` doesn't
 pull in PyMuPDF or marker until you actually call :func:`pdf_to_markdown`.
@@ -119,7 +120,8 @@ def _convert_fast(pdf_path: Path) -> str:
 _MARKER_ABSENT = (
     "marker-pdf is required for quality='high' but is not installed. "
     "Install it with: pip install 'docshelf-mcp[high-quality]' or "
-    "pip install marker-pdf. Note: marker-pdf pulls in PyTorch (~2 GB)."
+    "pip install 'marker-pdf>=2.2.1,<3'. Note: marker-pdf pulls in ONNX Runtime, "
+    "OpenCV and SciPy (~0.7 GB) and downloads its OCR models (~130 MB) on first use."
 )
 
 
@@ -132,11 +134,12 @@ def _marker_import_message(exc: ImportError) -> str:
     reader to reinstall a package that is already there — the install succeeds,
     the message repeats, and the real cause stays hidden.
 
-    Not hypothetical: the ``high-quality`` extra declared ``marker-pdf>=1.0.0``
-    with no upper bound while marker-pdf 2.0.0 was already released, so a fresh
-    install pulled a major this code has never run against. The bound is fixed
-    in ``pyproject.toml``; existing environments resolved before the fix still
-    carry 2.x, and this is what they will see.
+    Not hypothetical: the ``high-quality`` extra once declared
+    ``marker-pdf>=1.0.0`` with no upper bound while marker-pdf 2.0.0 was
+    already released, so a fresh install pulled a major this code had never
+    run against. The extra now names the major the code is run against
+    (``>=2.2.1,<3``, #132); an environment that installed marker-pdf some
+    other way — a future 3.x, or a pre-1.0 release — is what lands here.
     """
     try:
         present = importlib.util.find_spec("marker") is not None
@@ -153,7 +156,7 @@ def _marker_import_message(exc: ImportError) -> str:
 
     # find_spec answered "is marker there at all". It cannot answer *what*
     # failed to import, and marker's import tree reaches far past marker:
-    # PyTorch and a dozen more packages load behind `from
+    # ONNX Runtime, OpenCV and a dozen more packages load behind `from
     # marker.converters.pdf import ...`. A missing or half-installed one of
     # those raises exactly where a moved marker API would, and blaming
     # marker-pdf's version for it makes every clause below false — the version
@@ -161,7 +164,7 @@ def _marker_import_message(exc: ImportError) -> str:
     #
     # The import machinery does say which module it was: ImportError.name is
     # set for every shape it raises — ModuleNotFoundError names the module it
-    # could not find ('torch'), and "cannot import name X from Y" names Y.
+    # could not find ('onnxruntime'), and "cannot import name X from Y" names Y.
     # Anything outside marker's own namespace is a dependency problem.
     failed = getattr(exc, "name", None)
     if failed and failed != "marker" and not failed.startswith("marker."):
@@ -170,8 +173,8 @@ def _marker_import_message(exc: ImportError) -> str:
             f"{failed!r}, which is not part of marker-pdf: {exc}. That points at a missing or "
             f"broken dependency of marker-pdf, not at marker-pdf's own version — so reinstalling "
             f"is worth trying here: pip install --force-reinstall 'docshelf-mcp[high-quality]' "
-            f"(or repair {failed!r} directly). marker-pdf pulls in PyTorch and its stack, which "
-            "is where this usually goes wrong."
+            f"(or repair {failed!r} directly). marker-pdf pulls in ONNX Runtime, OpenCV and "
+            "their native libraries, which is where this usually goes wrong."
         )
 
     # Either the failure came from inside marker itself, or `name` is unset —
@@ -180,8 +183,8 @@ def _marker_import_message(exc: ImportError) -> str:
     return (
         f"marker-pdf is installed (version {installed}) but does not expose the API "
         f"docshelf-mcp uses: {exc}. This is a version mismatch, not a missing package — "
-        "reinstalling will not help. docshelf-mcp is tested against marker-pdf 1.x; "
-        "pin it with: pip install 'marker-pdf>=1.0,<2'."
+        "reinstalling will not help. docshelf-mcp is tested against marker-pdf 2.x "
+        "from 2.2.1; pin it with: pip install 'marker-pdf>=2.2.1,<3'."
     )
 
 
@@ -193,6 +196,13 @@ def _convert_high(pdf_path: Path) -> str:
     except ImportError as exc:
         raise ConversionError(_marker_import_message(exc)) from exc
 
+    # marker 2.x picks its mode by hardware, and docshelf leaves that to it:
+    # on CPU and Apple silicon "fast" — layout and OCR in-process on ONNX
+    # Runtime; with an NVIDIA GPU "balanced", which sends tables, math and
+    # scanned pages to a Surya VLM server (vLLM in Docker) and, when it cannot
+    # start one, warns and falls back to the in-process OCR. A server it did
+    # start is stopped by marker at interpreter exit, not per call, so a
+    # long-running MCP server reuses it across conversions.
     try:
         converter = PdfConverter(artifact_dict=create_model_dict())
         rendered = converter(str(pdf_path))

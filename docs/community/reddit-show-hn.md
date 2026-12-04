@@ -126,7 +126,7 @@ list_documents, convert_pdf). Also usable as a library
 Design choices worth noting:
 
 - pymupdf4llm by default (fast, ~95% good enough); marker-pdf is opt-in
-  behind an extra (it pulls 2 GB of PyTorch).
+  behind an extra (it pulls ~0.7 GB of ONNX Runtime, OpenCV and SciPy).
 - Splitter is idempotent — re-running on the same doc wipes and regenerates
   the split subdir.
 - No automatic git commit. The tool stays out of git's way so it's safe to

@@ -139,10 +139,12 @@ jobs:
   # is the repo's only dependency audit: the security pipeline's SCA stage
   # looks for lock files and finds none (uv.lock is not committed, see
   # security.yml, #119). Nor does any other job install `high-quality`: its
-  # marker-pdf pulls PyTorch — this one only resolves it (`uv pip compile`, no
-  # install) and audits the pins. Accepted advisories live in .github/pip-audit-ignore.txt
-  # with a review-by date (#112); the gate fails on a new advisory, on a stale
-  # ignore (an id pip-audit stopped reporting) and on the date itself.
+  # marker-pdf pulls ~0.7 GB and downloads OCR models on first use — this one
+  # only resolves it (`uv pip compile`, no install) and audits the pins.
+  # Accepted advisories would live in .github/pip-audit-ignore.txt with a
+  # review-by date (#112; empty since the marker-pdf 2.x port, #132); the gate
+  # fails on a new advisory, on a stale ignore (an id pip-audit stopped
+  # reporting) and on a passed date while anything is accepted.
   dependency-audit:
     name: Dependency audit (pip-audit, all extras)
     runs-on: ubuntu-latest

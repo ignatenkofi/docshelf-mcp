@@ -31,29 +31,24 @@ updates:
     # suppressing it before it exists would hide the proposal rather than
     # answer it.
     ignore:
-      # marker-pdf is the opposite case: the major exists, the proposal was
-      # made (#92 widened the ceiling to `<3`) and it was answered — reverted
-      # to `<2`, because nothing here can judge 2.x. marker-pdf is not in the
-      # `dev` extra (it pulls PyTorch), so CI never imports it and a green
-      # check says nothing about the new major. Minor/patch bumps still
-      # arrive as PRs; the major waits for a deliberate port with a real run.
+      # marker-pdf is the opposite case. #92 widened the ceiling to `<3` on a
+      # green run that never imported marker — CI does not install the
+      # `high-quality` extra — and was reverted. 2.x then got a deliberate
+      # port with a real run (#132): the extra is now `>=2.2.1,<3`, and
+      # tests/test_converter.py's `marker` tests convert a PDF wherever the
+      # extra is installed. Minor/patch bumps still arrive as PRs, and CI
+      # still does not run those tests, so a green check on one says nothing
+      # about conversion; run them with the extra installed before merging.
+      # The next major (3.x) waits for the same port, hence this ignore.
       #
-      # Known advisories of the `high-quality` extra wait behind this ignore
-      # (#112): transformers 4.57.x (6 PYSEC ids, fixes in 5.x) is held `<5`
-      # by marker-pdf 1.x/surya-ocr and clears with the marker-pdf 2.x port;
-      # pillow 10.4.x (17 PYSEC ids, fixes from 12.1.1, and 36 ids added
-      # on 2026-12-05, fixed only in 13.0.0) is held `<11` by marker-pdf
-      # 1.x and by 2.x up to 2.2.0; marker-pdf 2.2.1 with surya-ocr 0.24
-      # allows `pillow<14`, so a port that lands on 2.2.1 or later clears
-      # these too. Core and the `dev` extra pull neither. Accepted with a
-      # review-by date in .github/pip-audit-ignore.txt, gated by CI's
-      # dependency-audit job. Reproduce on a fresh clone — uv.lock is not
-      # committed, so resolve from pyproject.toml as that job does (#119):
+      # The port also cleared the extra's known advisories (#112): 2.2.1 with
+      # surya-ocr 0.24 resolves pillow 13 and installs no transformers, so
+      # .github/pip-audit-ignore.txt accepts nothing. Reproduce on a fresh
+      # clone — uv.lock is not committed, so resolve from pyproject.toml as
+      # CI's dependency-audit job does (#119):
       #   uv pip compile pyproject.toml --extra high-quality \
       #     --python-version 3.12 -o req.txt \
       #     && uvx pip-audit -r req.txt --no-deps --disable-pip
-      # It exits 1 listing the accepted ids — that is the reproduction.
-      # Whether they are still exactly the accepted ones is the gate's call:
-      # .github/scripts/pip_audit_gate.py over pip-audit's `-f json` report.
+      # It exits 0, "No known vulnerabilities found".
       - dependency-name: "marker-pdf"
         update-types: ["version-update:semver-major"]

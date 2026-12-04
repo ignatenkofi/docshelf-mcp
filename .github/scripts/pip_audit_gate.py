@@ -8,10 +8,17 @@ Fails (exit 1) when
   * an entry carries neither a verdict (a version and a vulns list) nor a
     skip_reason — the report is not pip-audit's, and that entry was not
     audited;
-  * the ignore file's `review-by` date has passed — the acceptance expired;
+  * the ignore file accepts an id but carries no `review-by` date — an
+    acceptance without a date;
+  * the ignore file's `review-by` date has passed while it still accepts an
+    id — the acceptance expired;
   * pip-audit reports an id the ignore file does not list — a new advisory;
   * the ignore file lists an id pip-audit no longer reports — a stale
     ignore, e.g. after the marker-pdf 2.x port lifted transformers (#112).
+
+An ignore file that accepts nothing needs no date: there is nothing for it to
+expire, and a passed date over an empty list would fail every run over a
+clean audit (#132).
 
 The summary line names the number of packages the report audited, counted
 from the report itself, so a green run says how much it checked.
@@ -28,7 +35,7 @@ import sys
 REVIEW_BY = re.compile(r"^#\s*review-by:\s*(\d{4}-\d{2}-\d{2})\s*$")
 
 
-def read_ignore(path: str) -> tuple[dt.date, set[str]]:
+def read_ignore(path: str) -> tuple[dt.date | None, set[str]]:
     review_by = None
     ids: set[str] = set()
     with open(path, encoding="utf-8") as fh:
@@ -40,7 +47,7 @@ def read_ignore(path: str) -> tuple[dt.date, set[str]]:
             line = line.strip()
             if line and not line.startswith("#"):
                 ids.add(line.split()[0])
-    if review_by is None:
+    if ids and review_by is None:
         sys.exit(f"{path}: no '# review-by: YYYY-MM-DD' line — an acceptance without a date")
     return review_by, ids
 
@@ -88,10 +95,10 @@ def main() -> int:
             f"{unreadable} report entr{'y has' if unreadable == 1 else 'ies have'} neither "
             "a version with a vulns list nor a skip_reason — is this pip-audit's JSON?"
         )
-    if args.today > review_by:
+    if accepted and review_by is not None and args.today > review_by:
         errors.append(
-            f"review-by {review_by} has passed: re-decide #112 and move the date "
-            f"(or drop the ids) in {args.ignore_file}"
+            f"review-by {review_by} has passed: re-decide the accepted ids and move the "
+            f"date (or drop the ids) in {args.ignore_file}"
         )
     for vid in sorted(set(found) - accepted):
         errors.append(f"new advisory {vid} ({found[vid]}) — not in {args.ignore_file}")
@@ -105,7 +112,7 @@ def main() -> int:
     print(
         f"pip-audit: {audited} packages audited ({skipped} skipped{unread}), "
         f"{len(found)} advisories, {len(accepted)} accepted "
-        f"(review-by {review_by}), {len(errors)} problem(s)"
+        f"(review-by {review_by or 'none'}), {len(errors)} problem(s)"
     )
     for err in errors:
         print(f"::error title=pip-audit gate::{err}")
