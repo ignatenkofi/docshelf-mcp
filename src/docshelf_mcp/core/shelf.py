@@ -503,10 +503,14 @@ class Shelf:
         if url_template:
             config.url_template = url_template
         if default_categories:
+            # The directory add_document writes to, and its name in
+            # category_order (#126): "Zeta Docs" is docs/zeta-docs/, not a
+            # second, empty docs/Zeta Docs/ next to it.
             for cat in default_categories:
-                (self.root / "docs" / cat).mkdir(exist_ok=True)
-                if cat not in config.category_order:
-                    config.category_order.append(cat)
+                cat_slug = slugify(cat, max_len=80) or "uncategorized"
+                (self.root / "docs" / cat_slug).mkdir(exist_ok=True)
+                if cat_slug not in config.category_order:
+                    config.category_order.append(cat_slug)
         config.save(self.root)
         self._config = config
 

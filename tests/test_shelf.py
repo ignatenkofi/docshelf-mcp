@@ -47,6 +47,57 @@ def test_init_is_idempotent(tmp_path: Path):
     assert "b" in cfg["category_order"]
 
 
+def _categories(shelf: Shelf) -> list[str]:
+    index = (shelf.root / "INDEX.md").read_text(encoding="utf-8")
+    return [line for line in index.splitlines() if line.startswith("## ")]
+
+
+def test_init_default_categories_are_the_slugs_add_document_writes_to(tmp_path: Path):
+    # #126: init made docs/Zeta Docs/ and recorded "Zeta Docs", add_document
+    # wrote to docs/zeta-docs/ — an empty twin directory, two doctor findings
+    # per category, and a category_order the index never matched.
+    shelf = Shelf(tmp_path / "s").init(
+        remote="o/r", default_categories=["Zeta Docs", "Vendor 4.6.0"]
+    )
+    for name, category in (("a", "Alpha"), ("z", "Zeta Docs"), ("v", "Vendor 4.6.0")):
+        src = tmp_path / f"{name}.md"
+        src.write_text(f"# {name}\n\nText.\n", encoding="utf-8")
+        shelf.add_document(src, category=category, title=name.upper(), split=False)
+
+    assert sorted(p.name for p in (shelf.root / "docs").iterdir()) == [
+        "alpha",
+        "vendor-460",
+        "zeta-docs",
+    ]
+    cfg = json.loads((shelf.root / SHELF_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert cfg["category_order"] == ["zeta-docs", "vendor-460"]
+    assert _categories(shelf) == ["## Zeta Docs", "## Vendor 460", "## Alpha"]
+    assert shelf.doctor() == []
+
+    # Re-running init with the same names adds nothing.
+    shelf.init(default_categories=["Zeta Docs", "zeta-docs"])
+    cfg = json.loads((shelf.root / SHELF_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert cfg["category_order"] == ["zeta-docs", "vendor-460"]
+
+
+def test_category_order_written_with_given_names_still_orders_the_index(tmp_path: Path):
+    # A .docshelf.json written before #126 holds the names as given to init;
+    # the index matches them to the directories by slug.
+    shelf = Shelf(tmp_path / "s").init(remote="o/r")
+    for name, category in (("a", "Alpha"), ("z", "Zeta Docs"), ("v", "Vendor 4.6.0")):
+        src = tmp_path / f"{name}.md"
+        src.write_text(f"# {name}\n\nText.\n", encoding="utf-8")
+        shelf.add_document(src, category=category, title=name.upper(), split=False)
+    meta_path = shelf.root / SHELF_METADATA_FILENAME
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    cfg["category_order"] = ["Zeta Docs", "Vendor 4.6.0"]
+    meta_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    reloaded = Shelf(shelf.root)
+    reloaded.rebuild_index()
+    assert _categories(reloaded) == ["## Zeta Docs", "## Vendor 460", "## Alpha"]
+
+
 def test_add_markdown_document(tmp_path: Path):
     shelf = Shelf(tmp_path / "s").init(
         name="S", remote="https://github.com/me/r", default_categories=["docs"]

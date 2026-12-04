@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from docshelf_mcp.core.fsutil import atomic_write_text
+from docshelf_mcp.core.slugify import slugify
 
 __all__ = [
     "DocumentEntry",
@@ -547,12 +548,20 @@ def build_index(
     for e in entries:
         by_cat.setdefault(e.category, []).append(e)
 
+    # category_order names a category the way init/add_document were given it
+    # or by its directory; both meet at the slug (#126). Before #126 init wrote
+    # the given name ("Zeta Docs") while the documents went to its slug
+    # (docs/zeta-docs/), so a literal match never found the directory.
+    by_slug: dict[str, list[str]] = {}
+    for cat in sorted(by_cat.keys()):
+        by_slug.setdefault(slugify(cat, max_len=80), []).append(cat)
     seen: set[str] = set()
     ordered: list[str] = []
-    for cat in category_order or []:
-        if cat in by_cat:
-            ordered.append(cat)
-            seen.add(cat)
+    for wanted in category_order or []:
+        for cat in by_slug.get(slugify(wanted, max_len=80), []):
+            if cat not in seen:
+                ordered.append(cat)
+                seen.add(cat)
     for cat in sorted(by_cat.keys()):
         if cat not in seen:
             ordered.append(cat)

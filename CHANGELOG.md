@@ -108,6 +108,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolves from `pyproject.toml`. `security.yml` says that the pipeline's
   SCA stage finds no lock file here and skips by construction, and that
   `dependency-audit` is where dependencies are audited.
+- **`init(default_categories=…)` creates the directories `add_document`
+  writes to** (#126). It made `docs/<name>/` and recorded `<name>` in
+  `category_order` as given, while `add_document` files a document under
+  the slug of its category: `"Zeta Docs"` gave an empty `docs/Zeta Docs/`
+  next to `docs/zeta-docs/`, two doctor findings per such category
+  (`colliding-category-dirs`, `empty-category`), and an `INDEX.md` in
+  alphabetical order, because the pinned order was looked up among the
+  directories by the given name. `init` now creates `docs/<slug>/` and
+  records the slug, and the index matches `category_order` to the
+  directories by slug, so a `.docshelf.json` written before still orders
+  the index. An empty twin directory left by an earlier `init` is not
+  removed; `doctor` still names it.
 
 ### Documentation
 - **`docs/USAGE.md` covers every tool and the flags it was missing**

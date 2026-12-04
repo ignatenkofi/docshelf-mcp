@@ -43,7 +43,7 @@ Bootstrap a new shelf directory. Safe to call against an existing shelf to updat
 }
 ```
 
-After running this, the directory contains `.docshelf.json`, `INDEX.md`, `.gitignore`, and `docs/{guides,specs,tutorials}/`.
+After running this, the directory contains `.docshelf.json`, `INDEX.md`, `.gitignore`, and `docs/{guides,specs,tutorials}/`. Each category is created under the slug `add_document` files documents under, and that slug goes into `category_order`: `"Zeta Docs"` becomes `docs/zeta-docs/`. `INDEX.md` lists the categories in `category_order` first, matched to the directories by slug, then the rest alphabetically.
 
 `provider` decides the link every `INDEX.md` entry gets (and `SUBINDEX.md`, and the URL in `search` / `read_document` responses). Host, owner and repo come from `github_remote` — despite the name, any host's https or ssh remote (`git@gitlab.com:me/my-docs.git` works the same). For `docs/guides/router-setup.md` on branch `main`:
 
