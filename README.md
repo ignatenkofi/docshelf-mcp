@@ -81,19 +81,19 @@ only reads and writes Markdown does not need it, which is why it is not core.
 > `[formats]`), otherwise `add_document` on a `.pdf` raises
 > `ConversionError` telling you the same.
 
-Optional high-quality PDF engine (pulls ~2 GB of PyTorch — only if you need it):
+Optional high-quality PDF engine (`marker-pdf` 2.x, ~0.7 GB — only if you need it):
 
 ```bash
 pip install "docshelf-mcp[high-quality]"
 ```
 
-> **Python 3.14** (checked 2026-10-07): `[high-quality]` does not install
-> from wheels — every `marker-pdf` 1.x requires `pillow<11`, and Pillow 10
-> has no 3.14 wheels, so pip would have to build it from source. Use Python
-> 3.10–3.13 for it. `[pdf]` and `[formats]` install from wheels on 3.14 on
-> Linux, Windows x64 and Apple-silicon macOS 14+, but not on Intel Macs or
-> macOS 13: `onnxruntime`, which `pymupdf4llm` pulls in, has no 3.14 wheels
-> there. To re-check from a checkout (exit 0 means wheels exist):
+> **Python 3.14** (checked 2026-12-05): `[pdf]`, `[formats]` and
+> `[high-quality]` install from wheels on 3.14 on Linux, Windows x64 and
+> Apple-silicon macOS 14+, but not on Intel Macs or macOS 13: `onnxruntime`,
+> which both `pymupdf4llm` and `marker-pdf` pull in, has no 3.14 wheels
+> there. On Python 3.10–3.13 all three install from wheels on every one of
+> those platforms, Intel Macs and macOS 13 included. To re-check from a
+> checkout (exit 0 means wheels exist):
 > `uv pip compile pyproject.toml --extra high-quality --python-version 3.14 --only-binary :all:`
 
 ---
@@ -298,7 +298,11 @@ Then pass `quality="high"`:
 shelf.add_document("paper.pdf", category="research", title="...", quality="high")
 ```
 
-⚠️  `marker-pdf` pulls in PyTorch (~2 GB) and is significantly slower (10–60 s per document on CPU). The library import is **deferred** — if you don't use `quality="high"`, the dependency is never loaded. On Python 3.14 it does not install from wheels yet — see the 3.14 note under Install.
+⚠️  `marker-pdf` 2.x (from 2.2.1) installs ~0.7 GB — ONNX Runtime, OpenCV, SciPy; no PyTorch — and on first use downloads its OCR models (~110 MB, from Hugging Face `datalab-to/indra-ocr`) and a rendering font (~15 MB). It is slower than the default engine: a two-page PDF takes ~7 s on CPU, model loading included. The library import is **deferred** — if you don't use `quality="high"`, the dependency is never loaded. For Python 3.14 see the note under Install.
+
+On CPU and Apple silicon marker runs layout and OCR in-process. With an NVIDIA GPU it switches to its `balanced` mode, which sends tables, math and scanned pages to a Surya vision model served by vLLM in Docker; if it cannot start that server, it logs a warning and falls back to the in-process OCR. Set `TORCH_DEVICE=cpu` to keep a GPU machine on the in-process path.
+
+**Licenses.** docshelf-mcp is MIT. `marker-pdf`, `surya-ocr` and `indra-ocr` code is Apache-2.0 (marker-pdf 1.x was GPL-3.0). Their model weights are not: they use a modified AI Pubs Open RAIL-M license — free for research, personal use, and organizations under $5M in annual revenue and under $5M in total funding, but not for anyone who offers a product or service competing with Datalab's; anything else needs a commercial license from [Datalab](https://www.datalab.to/pricing). `quality="high"` downloads and runs those weights, so the terms apply to whoever runs it.
 
 ---
 

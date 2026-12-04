@@ -23,11 +23,13 @@ if not SCRIPT.is_file():
     pytest.skip("pip_audit_gate.py is only in the git checkout", allow_module_level=True)
 
 
-def gate(report: dict, ignore: Path, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def gate(
+    report: dict, ignore: Path, tmp_path: Path, today: str = "2026-10-07"
+) -> subprocess.CompletedProcess[str]:
     path = tmp_path / "pip-audit.json"
     path.write_text(json.dumps(report), encoding="utf-8")
     return subprocess.run(
-        [sys.executable, str(SCRIPT), str(path), str(ignore), "--today", "2026-10-07"],
+        [sys.executable, str(SCRIPT), str(path), str(ignore), "--today", today],
         capture_output=True,
         text=True,
         check=False,
@@ -106,3 +108,59 @@ def test_a_real_audit_passes_and_names_the_package_count(tmp_path: Path):
     assert result.returncode == 0, result.stdout
     assert "2 packages audited (0 skipped)" in result.stdout
     assert "0 problem(s)" in result.stdout
+
+
+CLEAN = {
+    "dependencies": [
+        {"name": "pillow", "version": "13.0.0", "vulns": []},
+        {"name": "mcp", "version": "2.1.1", "vulns": []},
+    ],
+    "fixes": [],
+}
+
+
+def ignore_file(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "ignore.txt"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("dated", [True, False], ids=["dated", "undated"])
+def test_an_empty_list_needs_no_date_and_never_expires(tmp_path: Path, dated: bool):
+    # The marker-pdf 2.x port emptied the list (#132). A review-by date left
+    # over an empty list failed every run after it passed — over a clean audit,
+    # with nothing accepted to re-decide — and dropping the line made the gate
+    # refuse the file outright.
+    text = "# Accepted pip-audit advisories.\n" + ("# review-by: 2026-12-31\n" if dated else "")
+
+    result = gate(CLEAN, ignore_file(tmp_path, text), tmp_path, today="2027-06-01")
+
+    assert result.returncode == 0, result.stdout
+    assert "0 accepted" in result.stdout
+    assert "0 problem(s)" in result.stdout
+
+
+def test_an_accepted_id_still_needs_a_date(tmp_path: Path):
+    report = {
+        "dependencies": [{"name": "pillow", "version": "10.4.0", "vulns": [{"id": "X-1"}]}],
+        "fixes": [],
+    }
+
+    result = gate(report, ignore_file(tmp_path, "X-1  accepted\n"), tmp_path)
+
+    assert result.returncode == 1, result.stdout
+    assert "an acceptance without a date" in result.stderr
+
+
+def test_an_accepted_id_still_expires(tmp_path: Path):
+    report = {
+        "dependencies": [{"name": "pillow", "version": "10.4.0", "vulns": [{"id": "X-1"}]}],
+        "fixes": [],
+    }
+    ignore = ignore_file(tmp_path, "# review-by: 2026-12-31\nX-1  accepted\n")
+
+    assert gate(report, ignore, tmp_path, today="2026-12-31").returncode == 0
+    result = gate(report, ignore, tmp_path, today="2027-01-01")
+
+    assert result.returncode == 1, result.stdout
+    assert "review-by 2026-12-31 has passed" in result.stdout

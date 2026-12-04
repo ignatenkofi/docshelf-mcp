@@ -76,14 +76,22 @@ dependencies = [
 pdf = [
     "pymupdf4llm>=1.0,<1.29",
 ]
-# Ceiling at 2, restored. 0.4.0 introduced `<2` to keep the released but
-# untested 2.x major out; dependabot #92 widened it to `<3` and merged green,
-# and green proved nothing: marker-pdf is not in the `dev` extra (it pulls
-# PyTorch, ~2 GB), so CI never imports it, and the only tests that mention it
-# mock the installed version. The next major gets a port and a real run, not
-# a widened range — dependabot.yml ignores its semver-major updates for now.
+# Floor at 2.2.1, the first marker-pdf whose surya-ocr (0.24) admits pillow
+# 13. Every 1.x held pillow `<11` and, through surya-ocr, transformers `<5`,
+# which is what .github/pip-audit-ignore.txt accepted until this port (#132);
+# 2.0.0-2.2.0 moved to transformers 5 but still held pillow `<11`, by their
+# own pin or surya-ocr 0.22/0.23's. 2.2.1 also dropped PyTorch: layout and OCR
+# run in-process on ONNX Runtime (indra-ocr), so the extra is ~0.7 GB, not
+# ~2 GB.
+#
+# Ceiling by major, as before: #92 widened `<2` to `<3` and merged green, and
+# green proved nothing, because CI never installs this extra. The 2.x port got
+# a real conversion instead — tests/test_converter.py's `marker` tests, run
+# with the extra installed (they skip without it). The next major gets the
+# same: a port and that run, not a widened range. dependabot.yml ignores
+# marker-pdf's semver-major updates for that reason.
 high-quality = [
-    "marker-pdf>=1.0.0,<2",
+    "marker-pdf>=2.2.1,<3",
 ]
 docx = [
     "mammoth>=1.6,<2",

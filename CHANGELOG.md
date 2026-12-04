@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transformers ids) and once the review-by date passes. The 36 pillow 10.4.0
   advisories published since, all fixed only in 13.0.0, are accepted on the
   same terms; a port to marker-pdf 2.2.1 or later (surya-ocr 0.24,
-  `pillow<14`) clears the pillow ids too.
+  `pillow<14`) clears the pillow ids too. That port landed before the
+  review-by date (#132, under Changed): the list now accepts nothing.
 - **Python 3.14 is tested and declared** (#121): a `3.14` row in the
   `ci.yml` matrix and the `Programming Language :: Python :: 3.14`
   classifier. On 3.14 `Path.is_dir` answers a permission error with `False`
@@ -62,6 +63,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the split directory, as before.
 
 ### Changed
+- **The `high-quality` extra moves to marker-pdf 2.x: `marker-pdf>=2.2.1,<3`**
+  (#132). Every marker-pdf 1.x held pillow `<11` and, through surya-ocr,
+  transformers `<5`, which kept 59 known advisories (pillow 10.4.0,
+  transformers 4.57.6) in the extra and in `.github/pip-audit-ignore.txt`;
+  2.0.0-2.2.0 still held pillow `<11`. 2.2.1 with surya-ocr 0.24 resolves pillow
+  13.0.0 and installs neither transformers nor PyTorch: pip-audit over every
+  extra reports nothing, and the ignore list is empty. The import path
+  docshelf uses (`PdfConverter`, `create_model_dict`, `text_from_rendered`)
+  is unchanged in 2.x; `quality="high"` converts on it.
+
+  **What changes for `[high-quality]` users.** The install is ~0.7 GB
+  (ONNX Runtime, OpenCV, SciPy) instead of ~2 GB of PyTorch, and the first
+  conversion downloads ~110 MB of OCR models from Hugging Face
+  (`datalab-to/indra-ocr`) and a ~15 MB font. On CPU and Apple silicon
+  marker runs in-process; with an NVIDIA GPU it asks for a Surya VLM server
+  (vLLM in Docker) and falls back to the in-process OCR without one. The
+  extra now installs from wheels on Python 3.14 where `[pdf]` does. marker,
+  surya-ocr and indra-ocr code is Apache-2.0 (1.x was GPL-3.0); the model
+  weights keep marker's modified OpenRAIL-M license, its revenue and
+  funding thresholds raised from $2M to $5M — the README spells out the
+  terms. An environment that still has marker-pdf 1.x keeps converting with
+  it until upgraded: `pip install -U "docshelf-mcp[high-quality]"`.
+
+  The import-error messages name 2.x and the `>=2.2.1,<3` pin, and
+  `tests/test_converter.py` converts a PDF with a text layer and a scanned
+  one through marker wherever the extra is installed (`-m marker`; CI does
+  not install it, so they skip there). The pip-audit gate no longer needs a
+  review-by date for an empty list, and no longer fails over one once the
+  date passes.
 - **`docshelf_doctor` is annotated `destructiveHint: true`.** `fix=true`
   deletes directories (orphaned splits), so a client deciding whether to
   ask before calling it was told the opposite of what it does.

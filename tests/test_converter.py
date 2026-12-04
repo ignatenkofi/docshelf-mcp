@@ -10,6 +10,7 @@ contract that is only checked where the extras happen to be installed is a
 contract nobody is checking.
 """
 
+import re
 import sys
 import types
 from pathlib import Path
@@ -20,6 +21,7 @@ from docshelf_mcp.core.converter import (
     SUPPORTED_INPUT_GLOBS,
     SUPPORTED_INPUT_SUFFIXES,
     ConversionError,
+    pdf_to_markdown,
     source_to_markdown,
 )
 
@@ -477,6 +479,9 @@ def test_absent_marker_says_install_it(monkeypatch):
 
     assert "is not installed" in msg
     assert "pip install" in msg
+    # marker-pdf 2.2.1 dropped PyTorch (#132); the size warning must not scare
+    # a reader off with the 1.x stack.
+    assert "PyTorch" not in msg, msg
 
 
 def test_incompatible_marker_is_not_reported_as_missing(monkeypatch):
@@ -487,14 +492,15 @@ def test_incompatible_marker_is_not_reported_as_missing(monkeypatch):
     major. If its API moved, the resulting ImportError used to be reported as
     "marker-pdf is required ... but is not installed", sending the reader to
     reinstall a package that is already there — the install succeeds, the
-    message repeats, and the real cause never surfaces.
+    message repeats, and the real cause never surfaces. The code now runs on
+    2.x (#132), so the untested major in question is the next one.
     """
     import importlib.util as _iu
 
     from docshelf_mcp.core import converter as conv
 
     monkeypatch.setattr(_iu, "find_spec", lambda name: object())
-    monkeypatch.setattr(conv, "version", lambda name: "2.0.0")
+    monkeypatch.setattr(conv, "version", lambda name: "3.0.0")
     # `name` set the way the import machinery sets it: for "cannot import name
     # X from Y" it is Y, the module that was found but lacked the attribute.
     msg = conv._marker_import_message(
@@ -505,19 +511,22 @@ def test_incompatible_marker_is_not_reported_as_missing(monkeypatch):
     )
 
     assert "is not installed" not in msg, msg
-    assert "2.0.0" in msg, "installed version must be named — it is the whole diagnosis"
+    assert "3.0.0" in msg, "installed version must be named — it is the whole diagnosis"
     assert "version mismatch" in msg
     assert "PdfConverter" in msg, "the underlying ImportError must survive into the message"
+    # The advice names the major the code runs on and the pin the extra uses.
+    assert "tested against marker-pdf 2.x" in msg, msg
+    assert "marker-pdf>=2.2.1,<3" in msg, msg
 
 
 def test_broken_marker_dependency_is_not_called_a_version_mismatch(monkeypatch):
     """A third case the missing/incompatible split does not cover.
 
-    marker-pdf pulls in PyTorch and a large stack behind it. When one of those
-    is missing or half-installed, the failure surfaces from inside `from
-    marker.converters.pdf import ...` exactly like a moved marker API does —
-    same exception type, same import statement, and find_spec("marker") says
-    "present" for both.
+    marker-pdf pulls in ONNX Runtime, OpenCV and a large stack behind them.
+    When one of those is missing or half-installed, the failure surfaces from
+    inside `from marker.converters.pdf import ...` exactly like a moved marker
+    API does — same exception type, same import statement, and
+    find_spec("marker") says "present" for both.
 
     Reported as a version mismatch, every clause of the advice is false: the
     installed marker-pdf is inside the tested range, nothing is mismatched,
@@ -530,11 +539,58 @@ def test_broken_marker_dependency_is_not_called_a_version_mismatch(monkeypatch):
     from docshelf_mcp.core import converter as conv
 
     monkeypatch.setattr(_iu, "find_spec", lambda name: object())
-    monkeypatch.setattr(conv, "version", lambda name: "1.8.2")  # squarely inside `>=1.0,<2`
-    msg = conv._marker_import_message(ModuleNotFoundError("No module named 'torch'", name="torch"))
+    monkeypatch.setattr(conv, "version", lambda name: "2.2.1")  # squarely inside `>=2.2.1,<3`
+    msg = conv._marker_import_message(
+        ModuleNotFoundError("No module named 'onnxruntime'", name="onnxruntime")
+    )
 
-    assert "torch" in msg, "the module that actually failed must be named — it is the fix"
+    assert "onnxruntime" in msg, "the module that actually failed must be named — it is the fix"
     assert "version mismatch" not in msg, msg
     assert "reinstalling will not help" not in msg, msg
-    assert "marker-pdf>=1.0,<2" not in msg, "pinning marker-pdf cannot fix a missing torch"
+    assert "marker-pdf>=2.2.1,<3" not in msg, "pinning marker-pdf cannot fix a missing onnxruntime"
     assert "is not installed" not in msg, "marker-pdf is installed; only its dependency is not"
+
+
+def _scanned_pdf(path: Path, source: Path) -> Path:
+    """The pages of ``source`` rendered to images: a PDF with no text layer.
+
+    What marker adds over pymupdf4llm is OCR; on a PDF with a text layer it may
+    never run its models at all, so only this one proves they load and read.
+    """
+    pymupdf = pytest.importorskip("pymupdf")
+    with pymupdf.open(source) as src, pymupdf.open() as out:
+        for page in src:
+            image = out.new_page(width=page.rect.width, height=page.rect.height)
+            image.insert_image(image.rect, pixmap=page.get_pixmap(dpi=200))
+        out.save(path)
+    with pymupdf.open(path) as check:
+        assert not "".join(page.get_text() for page in check).strip(), "has a text layer"
+    return path
+
+
+@pytest.mark.marker
+@pytest.mark.parametrize("layer", ["text", "scanned"])
+def test_marker_conversion_carries_text_and_structure(tmp_path: Path, layer: str):
+    """quality="high" converts a real PDF on the marker-pdf the extra installs.
+
+    The import-message tests above stub marker; nothing else here imported it,
+    so CI — which does not install the `high-quality` extra — could not tell a
+    working port from a broken one (#92 widened the range on a green run that
+    never touched marker). This runs the real converter wherever the extra is
+    installed and skips elsewhere; the 2.x port (#132) was verified by it.
+    The first run downloads marker's OCR models and a font (~130 MB).
+    """
+    pytest.importorskip("marker")
+    pdf = _synthetic_pdf(tmp_path / "report.pdf")
+    if layer == "scanned":
+        pdf = _scanned_pdf(tmp_path / "scanned.pdf", pdf)
+
+    md = pdf_to_markdown(pdf, quality="high")
+
+    assert "Quarterly Report" in md, md
+    assert "The reconciliation closed on the 14th." in md, md
+    assert "Appendix A" in md, "second page missing — conversion stopped early"
+    # The splitter breaks a document at its headings; a flat paragraph would
+    # leave it one section.
+    assert re.search(r"^#{1,3} Quarterly Report$", md, re.MULTILINE), md
+    assert re.search(r"^#{1,3} Appendix A$", md, re.MULTILINE), md
