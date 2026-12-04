@@ -138,9 +138,11 @@ jobs:
   # Known advisories of the whole dependency tree, extras included. This job
   # is the repo's only dependency audit: the security pipeline's SCA stage
   # looks for lock files and finds none (uv.lock is not committed, see
-  # security.yml, #119). Nor does any other job install `high-quality`: its
-  # marker-pdf pulls ~0.7 GB and downloads OCR models on first use — this one
-  # only resolves it (`uv pip compile`, no install) and audits the pins.
+  # security.yml, #119). It only resolves `high-quality` (`uv pip compile`, no
+  # install) and audits the pins: marker-pdf pulls ~0.7 GB and downloads OCR
+  # models on first use, so no job in this workflow installs it. marker.yml
+  # does, and runs the real conversion tests, on fewer triggers: PRs that
+  # touch pyproject.toml or the converter, weekly, and on demand.
   # Accepted advisories would live in .github/pip-audit-ignore.txt with a
   # review-by date (#112; empty since the marker-pdf 2.x port, #132); the gate
   # fails on a new advisory, on a stale ignore (an id pip-audit stopped

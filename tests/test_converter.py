@@ -574,10 +574,11 @@ def test_marker_conversion_carries_text_and_structure(tmp_path: Path, layer: str
     """quality="high" converts a real PDF on the marker-pdf the extra installs.
 
     The import-message tests above stub marker; nothing else here imported it,
-    so CI — which does not install the `high-quality` extra — could not tell a
-    working port from a broken one (#92 widened the range on a green run that
-    never touched marker). This runs the real converter wherever the extra is
-    installed and skips elsewhere; the 2.x port (#132) was verified by it.
+    so the CI matrix — which does not install the `high-quality` extra — could
+    not tell a working port from a broken one (#92 widened the range on a
+    green run that never touched marker). This runs the real converter
+    wherever the extra is installed and skips elsewhere; the 2.x port (#132)
+    was verified by it, and .github/workflows/marker.yml runs it in CI.
     The first run downloads marker's OCR models and a font (~130 MB).
     """
     pytest.importorskip("marker")
