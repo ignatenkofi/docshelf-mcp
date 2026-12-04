@@ -120,6 +120,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directories by slug, so a `.docshelf.json` written before still orders
   the index. An empty twin directory left by an earlier `init` is not
   removed; `doctor` still names it.
+- **The default `INDEX.md` intro says what the links are** (#127). It
+  promised "a Markdown file on GitHub (raw URL)" whatever the provider, so
+  a model reading a `provider: none` shelf from disk went looking for URLs
+  it does not have, and `gitlab` / `gitea` / `custom` shelves named the
+  wrong host. The default now follows `provider`: `github` keeps its
+  wording byte for byte (no `stale-index` on existing shelves), `gitlab`,
+  `gitea` and `custom` say "raw URL" without naming a host, `none` says the
+  links are paths relative to the index. `.docshelf.json` written by any
+  earlier version stores the GitHub text; it still counts as the default,
+  so a `none` shelf reports `stale-index` once and `rebuild_index` writes
+  the right intro. A `preamble` of your own is rendered as written, for
+  every provider.
 
 ### Documentation
 - **`docs/USAGE.md` covers every tool and the flags it was missing**

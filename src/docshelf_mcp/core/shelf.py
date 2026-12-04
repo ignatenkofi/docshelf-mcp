@@ -47,6 +47,7 @@ from docshelf_mcp.core.gitstate import uncommitted_split_dirs
 from docshelf_mcp.core.indexer import (
     DEFAULT_HINTS,
     DEFAULT_PREAMBLE,
+    DEFAULT_PREAMBLES,
     DEFAULT_SUBINDEX_THRESHOLD,
     SUBINDEX_FILENAME,
     URL_PROVIDERS,
@@ -54,6 +55,7 @@ from docshelf_mcp.core.indexer import (
     IndexHints,
     _title_from_filename,
     build_index,
+    default_preamble,
     scan_shelf,
     write_subindexes,
 )
@@ -502,6 +504,10 @@ class Shelf:
             config.provider = provider
         if url_template:
             config.url_template = url_template
+        # The stored intro follows the provider while it is a docshelf
+        # default (#127); the user's own text is left as written.
+        if config.preamble in DEFAULT_PREAMBLES:
+            config.preamble = default_preamble(config.provider)
         if default_categories:
             # The directory add_document writes to, and its name in
             # category_order (#126): "Zeta Docs" is docs/zeta-docs/, not a

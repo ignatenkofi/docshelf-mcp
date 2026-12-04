@@ -34,6 +34,9 @@ __all__ = [
     "UrlResolver",
     "URL_PROVIDERS",
     "DEFAULT_PREAMBLE",
+    "DEFAULT_PREAMBLES",
+    "default_preamble",
+    "resolve_preamble",
     "DEFAULT_HINTS",
     "FOOTER_MARKER",
     "IndexHints",
@@ -64,13 +67,46 @@ class DocumentEntry:
     section_paths: list[str] = field(default_factory=list)
 
 
-DEFAULT_PREAMBLE = (
-    "This is the navigation index for the document shelf. "
-    "Each entry below links to a Markdown file on GitHub (raw URL) — "
-    "an AI assistant can fetch only the section it needs instead of "
-    "loading the entire collection. Large documents are split by chapter; "
-    "follow the section links for those."
-)
+def default_preamble(provider: str) -> str:
+    """The INDEX.md intro docshelf writes for a shelf with this URL provider.
+
+    It says what the links are (#127): raw URLs on GitHub for ``github`` (the
+    wording every earlier version wrote, kept byte for byte), raw URLs without
+    naming a host for ``gitlab``, ``gitea``, ``custom`` and an unknown provider,
+    and paths relative to INDEX.md for ``none``.
+    """
+    if provider == "none":
+        links = "by its path relative to this index"
+        verb = "read"
+    elif provider in ("github", ""):  # "" is github, as in UrlResolver
+        links = "on GitHub (raw URL)"
+        verb = "fetch"
+    else:
+        links = "by its raw URL"
+        verb = "fetch"
+    return (
+        "This is the navigation index for the document shelf. "
+        f"Each entry below links to a Markdown file {links} — "
+        f"an AI assistant can {verb} only the section it needs instead of "
+        "loading the entire collection. Large documents are split by chapter; "
+        "follow the section links for those."
+    )
+
+
+#: The default intro of a ``github`` shelf, and ``ShelfConfig.preamble``'s
+#: default. Every earlier version wrote it into ``.docshelf.json`` whatever
+#: the provider; :func:`resolve_preamble` reads it as "the default".
+DEFAULT_PREAMBLE = default_preamble("github")
+
+#: Every intro :func:`default_preamble` writes. A preamble outside this set is
+#: the user's own and is rendered as is.
+DEFAULT_PREAMBLES = frozenset(default_preamble(p) for p in ("github", "gitlab", "none"))
+
+
+def resolve_preamble(preamble: str, provider: str) -> str:
+    """``preamble`` as INDEX.md renders it: a docshelf default becomes the
+    provider's (:func:`default_preamble`), the user's own text stays as is."""
+    return default_preamble(provider) if preamble in DEFAULT_PREAMBLES else preamble
 
 
 #: How the last line of INDEX.md and of every SUBINDEX.md begins, whatever
@@ -513,7 +549,9 @@ def build_index(
         entries: From :func:`scan_shelf`.
         remote: Repository remote URL. Empty string disables absolute links.
         branch: Branch for raw URLs.
-        preamble: Intro paragraph below the H1.
+        preamble: Intro paragraph below the H1. A docshelf default
+            (:data:`DEFAULT_PREAMBLES`) is replaced by the one for
+            ``provider``; any other text is rendered as given.
         category_order: Optional pinned order for the first N categories.
             Unknown categories follow in alphabetical order.
         index_style: How split documents are rendered — ``"inline"`` lists
@@ -540,6 +578,7 @@ def build_index(
     if remote:
         lines.append(f"Repo: <{remote}>")
         lines.append("")
+    preamble = resolve_preamble(preamble, provider)
     if preamble:
         lines.append(preamble)
         lines.append("")

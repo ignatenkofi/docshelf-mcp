@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from docshelf_mcp.core.indexer import IndexHints
+from docshelf_mcp.core.indexer import DEFAULT_PREAMBLE, IndexHints
 from docshelf_mcp.core.shelf import (
     SHELF_MANIFEST_FILENAME,
     SHELF_METADATA_FILENAME,
@@ -1211,6 +1211,91 @@ def test_none_provider_offline_shelf_has_relative_links(tmp_path: Path):
     # A navigable relative link, not a bare label.
     assert "(docs/docs/sample.md)" in text
     assert "raw.githubusercontent.com" not in text
+
+
+def _preamble(shelf: Shelf) -> str:
+    # INDEX.md opens "# <name>", "", ["Repo: <…>", "",] then the preamble.
+    lines = (shelf.root / "INDEX.md").read_text(encoding="utf-8").splitlines()
+    return lines[4] if lines[2].startswith("Repo: ") else lines[2]
+
+
+def test_none_provider_preamble_promises_relative_paths(tmp_path: Path):
+    # #127: the default intro sent a model reading the shelf from disk to
+    # look for raw GitHub URLs that a provider "none" shelf does not have.
+    shelf = Shelf(tmp_path / "s").init(provider="none")
+    shelf.add_document(FIXTURE, category="guides", title="Guide", split=False)
+
+    preamble = _preamble(shelf)
+    assert "GitHub" not in preamble and "raw URL" not in preamble
+    assert "relative to this index" in preamble
+    cfg = json.loads((shelf.root / SHELF_METADATA_FILENAME).read_text(encoding="utf-8"))
+    assert cfg["preamble"] == preamble
+    assert shelf.doctor() == []
+
+
+@pytest.mark.parametrize(
+    "provider, own_host",
+    [("github", "GitHub"), ("gitlab", None), ("gitea", None), ("custom", None)],
+)
+def test_remote_provider_preamble_says_raw_url_and_names_no_other_host(
+    tmp_path: Path, provider: str, own_host: str | None
+):
+    shelf = Shelf(tmp_path / "s").init(
+        remote="https://example.org/me/r",
+        provider=provider,
+        url_template="https://cdn.example.org/{path}" if provider == "custom" else "",
+    )
+    preamble = _preamble(shelf)
+    assert "raw URL" in preamble
+    for host in ("GitHub", "GitLab", "Gitea"):
+        assert (host in preamble) == (host == own_host), host
+
+
+def test_github_preamble_is_byte_for_byte_what_it_was(tmp_path: Path):
+    # Every shelf built so far stores this text; a github shelf must not turn
+    # stale-index over a reworded default.
+    shelf = Shelf(tmp_path / "s").init(remote="https://github.com/me/r")
+    assert _preamble(shelf) == (
+        "This is the navigation index for the document shelf. Each entry below "
+        "links to a Markdown file on GitHub (raw URL) — an AI assistant can fetch "
+        "only the section it needs instead of loading the entire collection. Large "
+        "documents are split by chapter; follow the section links for those."
+    )
+
+
+def test_config_written_before_the_fix_gets_the_provider_preamble(tmp_path: Path):
+    # Earlier versions stored the GitHub default whatever the provider; it is
+    # still the default and renders as the provider's.
+    shelf = Shelf(tmp_path / "s").init(provider="none")
+    meta_path = shelf.root / SHELF_METADATA_FILENAME
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    index_path = shelf.root / "INDEX.md"
+    index = index_path.read_text(encoding="utf-8")
+    meta_path.write_text(json.dumps({**cfg, "preamble": DEFAULT_PREAMBLE}), encoding="utf-8")
+    index_path.write_text(index.replace(cfg["preamble"], DEFAULT_PREAMBLE), encoding="utf-8")
+
+    reloaded = Shelf(shelf.root)
+    assert any(f.rule == "stale-index" for f in reloaded.doctor())
+    reloaded.rebuild_index()
+    assert "relative to this index" in _preamble(reloaded)
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab", "gitea", "custom", "none"])
+def test_own_preamble_is_kept_whatever_the_provider(tmp_path: Path, provider: str):
+    shelf = Shelf(tmp_path / "s").init(remote="https://github.com/me/r")
+    meta_path = shelf.root / SHELF_METADATA_FILENAME
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    cfg["preamble"] = "Read INDEX first; this shelf lives on GitHub."
+    meta_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    # Switching the provider through init re-renders the index, not the intro.
+    Shelf(shelf.root).init(
+        provider=provider,
+        url_template="https://cdn.example.org/{path}" if provider == "custom" else "",
+    )
+    assert _preamble(shelf) == "Read INDEX first; this shelf lives on GitHub."
+    cfg = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert cfg["preamble"] == "Read INDEX first; this shelf lives on GitHub."
 
 
 def test_gitlab_provider_enriches_search_and_read(tmp_path: Path):
