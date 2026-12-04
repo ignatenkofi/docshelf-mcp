@@ -74,7 +74,7 @@ dependencies = [
 # rest of these bounds exist to prevent. Each minor bump arrives as a
 # dependabot PR, and the PDF conversion test is what judges it.
 pdf = [
-    "pymupdf4llm>=1.0,<1.29",
+    "pymupdf4llm>=1.0,<2.1",
 ]
 # Floor at 2.2.1, the first marker-pdf whose surya-ocr (0.24) admits pillow
 # 13. Every 1.x held pillow `<11` and, through surya-ocr, transformers `<5`,
@@ -104,7 +104,7 @@ epub = [
     "markdownify>=0.11,<2",
 ]
 formats = [
-    "pymupdf4llm>=1.0,<1.29",
+    "pymupdf4llm>=1.0,<2.1",
     "mammoth>=1.6,<2",
     "markdownify>=0.11,<2",
     "ebooklib>=0.18,<1",
@@ -118,7 +118,7 @@ dev = [
     # conversion tests run in CI. pymupdf4llm must stay here: the PDF tests
     # importorskip it, so leaving it out would not fail CI — it would turn
     # the package's headline test into a green skip (#93).
-    "pymupdf4llm>=1.0,<1.29",
+    "pymupdf4llm>=1.0,<2.1",
     "mammoth>=1.6,<2",
     "markdownify>=0.11,<2",
     "ebooklib>=0.18,<1",
