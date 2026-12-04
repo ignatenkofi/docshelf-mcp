@@ -13,8 +13,14 @@
 # The gate enforces both: after the review-by date it fails outright, and an
 # id that pip-audit no longer reports fails as a stale ignore — the port
 # lifts transformers to 5.x, so its six ids go stale and force the review.
-# pillow does NOT clear with the port: marker-pdf 2.0.0 and surya-ocr 0.22.x
-# still hold `pillow<11`, fixes start at 12.1.1 — it waits for upstream.
+# pillow clears with the port only from marker-pdf 2.2.1: it needs
+# surya-ocr 0.24.0, the first to allow `pillow<14`; marker-pdf 2.0.0-2.2.0
+# still resolve `pillow<11` (their own pin or surya-ocr <=0.23). Fixes start
+# at 12.1.1, and at 13.0.0 for the ids added on 2026-12-05.
+#
+# Owner's decision 2026-12-05: the 36 pillow 10.4.0 advisories
+# published since #112 (all fixed only in 13.0.0) are accepted on the same
+# terms and the same review-by date.
 #
 # One id per line; text after the id is a note.
 
@@ -44,3 +50,41 @@ PYSEC-2026-3493   fix 12.3.0
 PYSEC-2026-3494   fix 12.3.0
 PYSEC-2026-3495   fix 12.3.0
 PYSEC-2026-3496   fix 12.3.0
+
+# pillow 10.4.0 — advisories published after #112, fixed only in 13.0.0
+PYSEC-2026-4326   fix 13.0.0
+PYSEC-2026-4327   fix 13.0.0
+PYSEC-2026-4329   fix 13.0.0
+PYSEC-2026-4330   fix 13.0.0
+PYSEC-2026-4331   fix 13.0.0
+PYSEC-2026-4332   fix 13.0.0
+PYSEC-2026-4334   fix 13.0.0
+PYSEC-2026-4335   fix 13.0.0
+PYSEC-2026-4337   fix 13.0.0
+PYSEC-2026-4338   fix 13.0.0
+PYSEC-2026-4340   fix 13.0.0
+PYSEC-2026-4341   fix 13.0.0
+PYSEC-2026-4343   fix 13.0.0
+PYSEC-2026-4363   fix 13.0.0
+CVE-2026-96638    fix 13.0.0
+CVE-2026-96640    fix 13.0.0
+CVE-2026-96778    fix 13.0.0
+CVE-2026-112390   fix 13.0.0
+CVE-2026-112391   fix 13.0.0
+CVE-2026-112393   fix 13.0.0
+CVE-2026-112395   fix 13.0.0
+CVE-2026-112399   fix 13.0.0
+CVE-2026-112400   fix 13.0.0
+CVE-2026-112401   fix 13.0.0
+CVE-2026-112404   fix 13.0.0
+CVE-2026-112406   fix 13.0.0
+CVE-2026-112891   fix 13.0.0
+CVE-2026-112892   fix 13.0.0
+CVE-2026-112893   fix 13.0.0
+CVE-2026-112894   fix 13.0.0
+CVE-2026-112895   fix 13.0.0
+CVE-2026-112897   fix 13.0.0
+CVE-2026-112899   fix 13.0.0
+CVE-2026-112900   fix 13.0.0
+CVE-2026-128066   fix 13.0.0
+CVE-2026-128067   fix 13.0.0
