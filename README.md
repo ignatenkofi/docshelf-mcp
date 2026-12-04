@@ -81,6 +81,13 @@ only reads and writes Markdown does not need it, which is why it is not core.
 > `[formats]`), otherwise `add_document` on a `.pdf` raises
 > `ConversionError` telling you the same.
 
+> **Upgrading a shelf built before 0.6.0:** section file names derived from
+> `й`, `ё`, `ї`, `ў` keep those letters now (#128), and a chapter over
+> `split_threshold_bytes` is divided at its `###` headings (#129). `doctor`
+> reports each affected split as `split-out-of-sync`; `doctor(fix=True)`
+> rewrites it from the parent document. Edits made directly in the old
+> section files are not carried over, so move them into the parent first.
+
 Optional high-quality PDF engine (`marker-pdf` 2.x, ~0.7 GB — only if you need it):
 
 ```bash

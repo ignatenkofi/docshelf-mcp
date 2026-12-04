@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-05
+
+A minor bump, not a patch: file names a shelf derives from `й`, `ё`, `ї`,
+`ў` change (#128), a chapter over `split_threshold_bytes` is now divided
+at its `###` headings (#129), and the `high-quality` extra moves to
+marker-pdf 2.x (#132). After upgrading, run `doctor`, then
+`doctor(fix=True)` to rewrite the splits it reports as `split-out-of-sync`.
+
 ### Added
 - **CI audits every extra with pip-audit** (`dependency-audit` job, #112).
   The 23 known PYSEC advisories of the `high-quality` extra (transformers
